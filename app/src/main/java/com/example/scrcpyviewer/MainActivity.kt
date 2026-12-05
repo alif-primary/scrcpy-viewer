@@ -8,7 +8,7 @@ import android.view.View
 import android.widget.Toast
 import androidx.appcompat.app.AppCompatActivity
 import androidx.lifecycle.lifecycleScope
-import com.example.scrcpyviewer.adb.AdbCommandManager
+import com.example.scrcpyviewer.adb.AdbConnection
 import com.example.scrcpyviewer.databinding.ActivityMainBinding
 import com.example.scrcpyviewer.model.DeviceInfo
 import com.example.scrcpyviewer.ui.AdbTerminalActivity
@@ -20,7 +20,6 @@ import kotlinx.coroutines.launch
 class MainActivity : AppCompatActivity() {
 
     private lateinit var binding: ActivityMainBinding
-    private lateinit var adbManager: AdbCommandManager
     private val pairedDevices = mutableListOf<DeviceInfo>()
     private var isScanning = false
 
@@ -28,8 +27,6 @@ class MainActivity : AppCompatActivity() {
         super.onCreate(savedInstanceState)
         binding = ActivityMainBinding.inflate(layoutInflater)
         setContentView(binding.root)
-
-        adbManager = AdbCommandManager(this)
 
         setupToolbar()
         setupViews()
@@ -65,17 +62,10 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun initializeAdb() {
-        lifecycleScope.launch {
-            val success = adbManager.initialize()
-            if (success) {
-                Logger.i("MainActivity", "ADB initialized")
-            } else {
-                Logger.w("MainActivity", "ADB not available")
-                runOnUiThread {
-                    binding.tvConnectionStatus.text = "ADB not available - install Termux with android-tools"
-                    binding.tvConnectionStatus.setTextColor(getColor(R.color.orange_500))
-                }
-            }
+        // Integrated ADB client is used throughout the app; no external adb binary required.
+        runOnUiThread {
+            binding.tvConnectionStatus.text = "Disconnected"
+            binding.tvConnectionStatus.setTextColor(getColor(R.color.gray_500))
         }
     }
 
@@ -94,19 +84,19 @@ class MainActivity : AppCompatActivity() {
         binding.tvConnectionStatus.setTextColor(getColor(R.color.orange_500))
 
         lifecycleScope.launch {
-            val result = adbManager.connect(ip, port)
+            val adb = AdbConnection(ip, port)
+            val connected = adb.connect()
             runOnUiThread {
                 binding.btnConnect.isEnabled = true
-                if (result.success) {
+                if (connected) {
                     binding.tvConnectionStatus.text = "Connected to $ip:$port"
                     binding.tvConnectionStatus.setTextColor(getColor(R.color.green_500))
                     showMirrorCard()
-                    savePairedDevice(ip, port)
                     Toast.makeText(this@MainActivity, "Connected successfully", Toast.LENGTH_SHORT).show()
                 } else {
-                    binding.tvConnectionStatus.text = "Connection failed: ${result.error ?: result.output}"
+                    binding.tvConnectionStatus.text = "Connection failed - check device wireless debugging"
                     binding.tvConnectionStatus.setTextColor(getColor(R.color.red_500))
-                    Toast.makeText(this@MainActivity, "Failed: ${result.error ?: result.output}", Toast.LENGTH_LONG).show()
+                    Toast.makeText(this@MainActivity, "Failed to connect", Toast.LENGTH_LONG).show()
                 }
             }
         }

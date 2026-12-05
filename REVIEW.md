@@ -175,8 +175,20 @@ See **"Honest scope"** below.
 
 ## Honest scope
 
-- **Verified:** project structure; Gradle build; Kotlin compiles; resources/
-  manifest; scpcy-server bundled in APK; code review + fixes listed above.
-- **Not verified:** runtime on a device; scpcy v5 protocol/args; control
-  messages; raw ADB auth/pairing/push/forward; on-device ADB binary; services;
-  release signing; Jetifier full effect. No claim of working mirroring is made.
+## Latest turn: integrated ADB with no external app required
+
+After the user asked to "Make the ADB integrated with the app and don't required any other app to work":
+
+- ScrcpyServerManager was rewritten to accept `AdbConnection` (integrated raw ADB client) instead of `AdbCommandManager` (external adb binary).
+- ScrcpyServerManager.pushServerToDevice(adb) -> uses new AdbConnection.pushFile (ADB sync service: SEND / data / DONE).
+- ScrcpyServerManager.startServer(adb, config, videoPort, controlPort) -> runs `CLASSPATH=/data/local/tmp/scrcpy-server app_process / com.genymobile.scrcpy.Server 5.0.1 ... --video-socket=tcp:<port> --control-socket=tcp:<port>`.
+- ScrcpyClient was rewritten (connect-based): connectVideo(host,port), connectControl(host,port), setSurface, startDecoding, control senders; replaced ServerSocket/accept design.
+- MirrorActivity now uses integrated AdbConnection(ip,port) for connect + push + start, then ScrcpyClient.connectVideo/Control + startDecoding.
+- AdbConnection.pushFile added (imports java.io.File, FileInputStream).
+
+Verification after this turn: `gradlew assembleDebug` -> `BUILD SUCCESSFUL`. No new compile errors introduced.
+
+## Honest scope
+
+- **Verified:** project structure; Gradle build; Kotlin compiles; resources/manifest; scpcy-server bundled in APK; code review + fixes listed above; **integrated-ADB mirroring flow compiles** (post-refactor build successful).
+- **Not verified:** runtime on a device; scpcy v5 protocol/args; control messages; sync push format; scpyp `tcp:` socket names; raw ADB auth/pairing/push/forward; on-device ADB binary; services; release signing; Jetifier full effect. No claim of working mirroring is made.

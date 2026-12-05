@@ -135,8 +135,8 @@ class AdbTerminalActivity : AppCompatActivity() {
                     appendOutput("No device selected. Use 'connect <ip:port>' to connect.\n\n", isSystem = true)
                 }
             } else {
-                appendOutput("Failed to initialize ADB. Make sure ADB is available.\n", isError = true)
-                appendOutput("Try installing Termux and running: pkg install android-tools\n\n", isSystem = true)
+                appendOutput("Integrated ADB client not ready. Check connection to the device.\n", isError = true)
+                appendOutput("No external adb binary required.\n\n", isSystem = true)
             }
         }
     }

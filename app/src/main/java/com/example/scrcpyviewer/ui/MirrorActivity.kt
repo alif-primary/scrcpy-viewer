@@ -35,6 +35,8 @@ class MirrorActivity : AppCompatActivity() {
     private var scaleFactor = 1f
     private var videoWidth = 0
     private var videoHeight = 0
+    private var resolutionPreset = "original"
+    private var fps = 60
 
     private lateinit var gestureDetector: GestureDetector
     private lateinit var scaleGestureDetector: ScaleGestureDetector
@@ -105,7 +107,7 @@ class MirrorActivity : AppCompatActivity() {
 
                 val videoPort = 12345
                 val controlPort = 12346
-                if (!serverManager.startServer(adb, config, videoPort, controlPort)) {
+                if (!serverManager.startServer(adb, config, videoPort, controlPort, resolutionPreset, fps)) {
                     throw Exception("Failed to start scrcpy server")
                 }
 

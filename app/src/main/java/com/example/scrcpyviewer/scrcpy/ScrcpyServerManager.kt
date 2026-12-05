@@ -69,10 +69,35 @@ class ScrcpyServerManager(private val context: Context) {
         }
     }
 
-    suspend fun startServer(adb: AdbConnection, config: ScrcpyConfig, videoPort: Int, controlPort: Int): Boolean {
-        val args = config.toScrcpyArgs().joinToString(" ")
+    suspend fun startServer(
+        adb: AdbConnection,
+        config: ScrcpyConfig,
+        videoPort: Int,
+        controlPort: Int,
+        resolutionPreset: String = "original",
+        fps: Int = 60
+    ): Boolean {
+        val args = mutableListOf<String>()
+        if (config.bitrate > 0) { args.add("-b"); args.add(config.bitrate.toString()) }
+        args.add("--max-fps")
+        args.add(fps.toString())
+
+        val (w, h) = when (resolutionPreset.lowercase()) {
+            "1080p" -> 1920 to 1080
+            "720p" -> 1280 to 720
+            "480p" -> 854 to 480
+            else -> 0 to 0
+        }
+        if (w > 0 && h > 0) {
+            args.add("--max-size")
+            args.add("${w}x${h}")
+        }
+
+        args.add("--video-socket=tcp:$videoPort")
+        args.add("--control-socket=tcp:$controlPort")
+
         val cmd = "CLASSPATH=$DEVICE_PATH app_process / $MAIN_CLASS $SERVER_VERSION " +
-            "$args --video-socket=tcp:$videoPort --control-socket=tcp:$controlPort >/dev/null 2>&1 &"
+            "${args.joinToString(" ")} >/dev/null 2>&1 &"
 
         val result = adb.shell(cmd)
         return result != null && result.isNotEmpty()

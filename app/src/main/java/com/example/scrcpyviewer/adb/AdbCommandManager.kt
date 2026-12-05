@@ -12,8 +12,8 @@ import java.io.InputStreamReader
 import java.util.concurrent.Executors
 
 /**
- * ADB Command Manager - executes ADB commands via local ADB binary or shell
- * Supports both bundled ADB and system ADB (Termux, etc.)
+ * ADB Command Manager - executes ADB commands via an ADB binary (bundled or system)
+ * Secondary helper; the primary mirroring flow uses the integrated AdbConnection.
  */
 class AdbCommandManager(private val context: android.content.Context) {
 
