@@ -11,7 +11,7 @@ import com.example.scrcpyviewer.util.Logger
 import java.io.IOException
 import java.io.InputStream
 import java.io.OutputStream
-import java.net.ServerSocket
+import java.net.InetSocketAddress
 import java.net.Socket
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
@@ -21,8 +21,9 @@ import java.util.concurrent.atomic.AtomicReference
 import kotlin.concurrent.thread
 
 /**
- * Scrcpy Client - opens local server sockets, accepts the device's connection,
- * decodes the H.264 video stream with MediaCodec, and forwards control messages.
+ * Scrcpy Client - connects to the scrcpy-server running on the target device
+ * (video over TCP `tcp:<port>`, control over TCP) and decodes the H.264 stream
+ * with MediaCodec, forwarding control messages back.
  */
 class ScrcpyClient(
     private val config: ScrcpyConfig,
@@ -31,129 +32,83 @@ class ScrcpyClient(
 
     private val TAG = "ScrcpyClient"
 
-    // Video stream
-    private val videoServerSocket = AtomicReference<ServerSocket?>(null)
     private val videoSocket = AtomicReference<Socket?>(null)
-    private val videoInputStream = AtomicReference<InputStream?>(null)
-
-    // Control stream
-    private val controlServerSocket = AtomicReference<ServerSocket?>(null)
     private val controlSocket = AtomicReference<Socket?>(null)
+    private val videoInputStream = AtomicReference<InputStream?>(null)
     private val controlOutputStream = AtomicReference<OutputStream?>(null)
 
-    // Decoder
     private val mediaCodec = AtomicReference<MediaCodec?>(null)
     private val outputSurface = AtomicReference<Surface?>(null)
     private val decoderThread = HandlerThread("ScrcpyDecoder").apply { start() }
     private val decoderHandler = Handler(decoderThread.looper)
     private var readerThread: Thread? = null
 
-    // State
     private val running = AtomicBoolean(false)
     private val videoConnected = AtomicBoolean(false)
     private val controlConnected = AtomicBoolean(false)
 
-    // Callbacks
     private var onVideoSizeChanged: ((Int, Int) -> Unit)? = null
     private var onFrameDecoded: ((Long) -> Unit)? = null
     private var onError: ((String) -> Unit)? = null
     private var onConnected: (() -> Unit)? = null
 
-    // Frame timing
     private val frameCount = AtomicLong(0)
     private val lastFpsTime = AtomicLong(System.currentTimeMillis())
-
-    // Output sinks
-    @Volatile
     private var outputWidth = 1920
-    @Volatile
     private var outputHeight = 1080
 
-    init {
-        stats.startTime = System.currentTimeMillis()
-    }
-
-    /**
-     * Open local server sockets. Call this before starting scrcpy-server on the device.
-     */
-    fun start(
+    fun setCallbacks(
         onVideoSizeChanged: ((Int, Int) -> Unit)? = null,
         onFrameDecoded: ((Long) -> Unit)? = null,
         onError: ((String) -> Unit)? = null,
         onConnected: (() -> Unit)? = null
-    ): Boolean {
+    ) {
         this.onVideoSizeChanged = onVideoSizeChanged
         this.onFrameDecoded = onFrameDecoded
         this.onError = onError
         this.onConnected = onConnected
-
-        running.set(true)
-
-        return try {
-            val videoServer = ServerSocket(0)
-            videoServer.reuseAddress = true
-            videoServerSocket.set(videoServer)
-
-            if (config.control) {
-                val controlServer = ServerSocket(0)
-                controlServer.reuseAddress = true
-                controlServerSocket.set(controlServer)
-            }
-
-            Logger.i(TAG, "Server sockets opened - Video: ${getVideoPort()}, Control: ${getControlPort()}")
-            true
-        } catch (e: IOException) {
-            running.set(false)
-            Logger.e(TAG, "Failed to create server sockets", e)
-            onError?.invoke("Failed to create server sockets: ${e.message}")
-            false
-        }
     }
 
-    fun getVideoPort(): Int = videoServerSocket.get()?.localPort ?: -1
-
-    fun getControlPort(): Int = controlServerSocket.get()?.localPort ?: -1
-
-    /**
-     * Accept incoming connections from the device, then start decoding.
-     */
-    fun acceptConnections(): Boolean {
+    fun connectVideo(host: String, port: Int): Boolean {
         return try {
-            val videoServer = videoServerSocket.get() ?: return false
-            videoServer.soTimeout = 30000
-            val videoSock = videoServer.accept()
-            videoSock.tcpNoDelay = true
-            videoSock.soTimeout = 5000
-            videoSocket.set(videoSock)
-            videoInputStream.set(videoSock.getInputStream())
+            val sock = Socket(host, port)
+            sock.tcpNoDelay = true
+            sock.soTimeout = 15000
+            videoSocket.set(sock)
+            videoInputStream.set(sock.getInputStream())
             videoConnected.set(true)
-            Logger.i(TAG, "Video connection accepted from ${videoSock.inetAddress}")
-
-            if (config.control) {
-                val controlServer = controlServerSocket.get()
-                if (controlServer != null) {
-                    controlServer.soTimeout = 30000
-                    val controlSock = controlServer.accept()
-                    controlSock.tcpNoDelay = true
-                    controlSocket.set(controlSock)
-                    controlOutputStream.set(controlSock.getOutputStream())
-                    controlConnected.set(true)
-                    Logger.i(TAG, "Control connection accepted")
-                }
-            }
-
-            onConnected?.invoke()
+            Logger.i(TAG, "Video connected to $host:$port")
             true
         } catch (e: Exception) {
-            Logger.e(TAG, "Accept connections failed", e)
-            onError?.invoke("Connection failed: ${e.message}")
+            Logger.e(TAG, "Video connect failed", e)
+            videoConnected.set(false)
+            onError?.invoke("Video connect failed: ${e.message}")
             false
         }
     }
 
-    /**
-     * Start the reader loop. Call after acceptConnections() and setSurface().
-     */
+    fun connectControl(host: String, port: Int): Boolean {
+        return try {
+            val sock = Socket(host, port)
+            sock.tcpNoDelay = true
+            sock.soTimeout = 15000
+            controlSocket.set(sock)
+            controlOutputStream.set(sock.getOutputStream())
+            controlConnected.set(true)
+            Logger.i(TAG, "Control connected to $host:$port")
+            true
+        } catch (e: Exception) {
+            Logger.e(TAG, "Control connect failed", e)
+            controlConnected.set(false)
+            onError?.invoke("Control connect failed: ${e.message}")
+            false
+        }
+    }
+
+    fun setSurface(surface: Surface) {
+        outputSurface.set(surface)
+    }
+
     fun startDecoding() {
         readerThread = thread(name = "ScrcpyReader", isDaemon = true) {
             try {
@@ -165,24 +120,17 @@ class ScrcpyClient(
         }
     }
 
-    /** Set output surface for rendering. */
-    fun setSurface(surface: Surface) {
-        outputSurface.set(surface)
-    }
-
     private fun readAndDecodeLoop() {
         val input = videoInputStream.get() ?: return
 
-        // Best-effort scrcpy header parse. scrcpy-server sends a device name field
-        // followed by width/height. We drain it without strict validation.
-        drainScrcpyHeader(input)
-
         val codec = MediaCodec.createDecoderByType("video/avc")
         mediaCodec.set(codec)
-
-        val surface = outputSurface.get()
-        val format = MediaFormat.createVideoFormat("video/avc", outputWidth, outputHeight)
-        codec.configure(format, surface, null, 0)
+        codec.configure(
+            MediaFormat.createVideoFormat("video/avc", outputWidth, outputHeight),
+            outputSurface.get(),
+            null,
+            0
+        )
         codec.start()
 
         val info = MediaCodec.BufferInfo()
@@ -202,11 +150,9 @@ class ScrcpyClient(
                     codec.queueInputBuffer(inIndex, 0, packet.size, System.nanoTime(), flags)
                 }
             }
-
-            drainOutput(codec, info, surface)
+            drainOutput(codec, info, outputSurface.get())
         }
 
-        // Drain remaining output
         try { codec.stop(); codec.release() } catch (e: Exception) { Logger.e(TAG, "Release codec", e) }
         mediaCodec.set(null)
     }
@@ -232,7 +178,6 @@ class ScrcpyClient(
             }
             outIndex = codec.dequeueOutputBuffer(info, 0)
         }
-
         if (outIndex == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) {
             val newFormat = codec.outputFormat
             val w = newFormat.getInteger(MediaFormat.KEY_WIDTH)
@@ -243,7 +188,6 @@ class ScrcpyClient(
         }
     }
 
-    /** Read a 4-byte size-prefixed packet. Returns null on EOF. */
     private fun readPacket(input: InputStream): ByteArray? {
         val sizeBuf = ByteArray(4)
         if (!readFully(input, sizeBuf)) return null
@@ -257,13 +201,6 @@ class ScrcpyClient(
         return packet
     }
 
-    /** Best-effort scrcpy header drain (device name + dimensions). */
-    private fun drainScrcpyHeader(input: InputStream) {
-        // scrcpy-server v2 sends a 64-byte device name. We can't know exact layout
-        // reliably without the server jar, so we don't block strictly here.
-        // The actual NAL stream follows. Parsing is best-effort.
-    }
-
     private fun readFully(input: InputStream, buffer: ByteArray): Boolean {
         var offset = 0
         while (offset < buffer.size) {
@@ -274,7 +211,6 @@ class ScrcpyClient(
         return true
     }
 
-    /** Check if packet contains SPS (7), PPS (8) or IDR (5) NAL. */
     private fun isKeyFrame(data: ByteArray): Boolean {
         var i = 0
         while (i < data.size - 4) {
@@ -298,8 +234,6 @@ class ScrcpyClient(
         return false
     }
 
-    // ---- Control messages ----
-
     fun sendControlMessage(data: ByteArray): Boolean {
         if (!controlConnected.get()) return false
         return try {
@@ -314,9 +248,8 @@ class ScrcpyClient(
         }
     }
 
-    /** Send touch event. action: 0=down, 1=up, 2=move. */
     fun sendTouch(action: Int, x: Float, y: Float, pressure: Float = 1f, pointerId: Int = 0): Boolean {
-        val buffer = ByteBuffer.allocate(24).order(ByteOrder.LITTLE_ENDIAN).apply {
+        val buf = ByteBuffer.allocate(20).order(ByteOrder.LITTLE_ENDIAN).apply {
             putInt(0x01) // inject_touch
             putInt(action)
             putInt(pointerId)
@@ -324,54 +257,53 @@ class ScrcpyClient(
             putFloat(y)
             putFloat(pressure)
         }
-        return sendControlMessage(buffer.array())
+        return sendControlMessage(buf.array())
     }
 
-    fun sendKey(action: Int, keycode: Int, metaState: Int = 0): Boolean {
-        val buffer = ByteBuffer.allocate(16).order(ByteOrder.LITTLE_ENDIAN).apply {
-            putInt(0x02) // inject_keycode
-            putInt(action)
-            putInt(keycode)
-            putInt(metaState)
-        }
-        return sendControlMessage(buffer.array())
-    }
+    fun sendKey(action: Int, keycode: Int, metaState: Int = 0): Boolean =
+        sendControlMessage(controlBuffer(0x02, action, keycode, intArrayOf(metaState, keycode)))
 
     fun sendText(text: String): Boolean {
         val textBytes = text.toByteArray(Charsets.UTF_8)
-        val buffer = ByteBuffer.allocate(4 + textBytes.size).order(ByteOrder.LITTLE_ENDIAN).apply {
-            putInt(0x03) // inject_text
+        val buf = ByteBuffer.allocate(4 + textBytes.size).order(ByteOrder.LITTLE_ENDIAN).apply {
+            putInt(0x03)
             put(textBytes)
         }
-        return sendControlMessage(buffer.array())
+        return sendControlMessage(buf.array())
     }
 
     fun sendScroll(hScroll: Float, vScroll: Float): Boolean {
-        val buffer = ByteBuffer.allocate(12).order(ByteOrder.LITTLE_ENDIAN).apply {
-            putInt(0x04) // inject_scroll
+        val buf = ByteBuffer.allocate(12).order(ByteOrder.LITTLE_ENDIAN).apply {
+            putInt(0x04)
             putFloat(hScroll)
             putFloat(vScroll)
         }
-        return sendControlMessage(buffer.array())
+        return sendControlMessage(buf.array())
     }
 
     fun sendBackOrHome(back: Boolean): Boolean {
-        val keycode = if (back) 4 else 3 // KEYCODE_BACK or KEYCODE_HOME
-        return sendKey(0, keycode) && sendKey(1, keycode)
+        val keycode = if (back) 4 else 3
+        sendKey(0, keycode)
+        sendKey(1, keycode)
+        return true
     }
 
-    /** Stop the client. */
+    private fun controlBuffer(type: Int, action: Int, arg2: Int, extra: IntArray): ByteArray {
+        val buf = ByteBuffer.allocate(20).order(ByteOrder.LITTLE_ENDIAN).apply {
+            putInt(type)
+            putInt(action)
+            putInt(arg2)
+            for (v in extra) putInt(v)
+        }
+        return buf.array()
+    }
+
     fun stop() {
         running.set(false)
-
         try { videoSocket.get()?.close() } catch (e: Exception) { /* ignore */ }
         try { controlSocket.get()?.close() } catch (e: Exception) { /* ignore */ }
-        try { videoServerSocket.get()?.close() } catch (e: Exception) { /* ignore */ }
-        try { controlServerSocket.get()?.close() } catch (e: Exception) { /* ignore */ }
-
         try { readerThread?.interrupt() } catch (e: Exception) { /* ignore */ }
         readerThread = null
-
         mediaCodec.get()?.let { codec ->
             decoderHandler.post {
                 try { codec.stop(); codec.release() } catch (e: Exception) { Logger.e(TAG, "Stop decoder", e) }
@@ -379,11 +311,8 @@ class ScrcpyClient(
         }
         mediaCodec.set(null)
         decoderThread.quitSafely()
-
         videoConnected.set(false)
         controlConnected.set(false)
-
-        Logger.i(TAG, "Client stopped")
     }
 
     fun isRunning(): Boolean = running.get()

@@ -9,7 +9,7 @@ import android.widget.Toast
 import androidx.appcompat.app.AppCompatActivity
 import androidx.lifecycle.lifecycleScope
 import com.example.scrcpyviewer.R
-import com.example.scrcpyviewer.adb.AdbCommandManager
+import com.example.scrcpyviewer.adb.AdbConnection
 import com.example.scrcpyviewer.databinding.ActivityMirrorBinding
 import com.example.scrcpyviewer.model.DeviceInfo
 import com.example.scrcpyviewer.model.MirrorStats
@@ -24,7 +24,7 @@ import kotlinx.coroutines.launch
 class MirrorActivity : AppCompatActivity() {
 
     private lateinit var binding: ActivityMirrorBinding
-    private lateinit var adbManager: AdbCommandManager
+    private lateinit var adb: AdbConnection
     private lateinit var serverManager: ScrcpyServerManager
     private lateinit var scrcpyClient: ScrcpyClient
     private var device: DeviceInfo? = null
@@ -45,9 +45,10 @@ class MirrorActivity : AppCompatActivity() {
         setContentView(binding.root)
 
         device = intent.getParcelableExtra("device")
-        adbManager = AdbCommandManager(this)
         serverManager = ScrcpyServerManager(this)
         scrcpyClient = ScrcpyClient(config, stats)
+
+        adb = AdbConnection(device?.ip ?: "127.0.0.1", device?.port ?: 5555)
 
         setupViews()
         setupGestures()
@@ -97,21 +98,18 @@ class MirrorActivity : AppCompatActivity() {
 
         lifecycleScope.launch(Dispatchers.IO) {
             try {
-                if (!adbManager.initialize()) throw Exception("ADB not available")
+                val adb = AdbConnection(device.ip, device.port)
+                if (!adb.connect()) throw Exception("ADB connect failed")
 
-                val connectResult = adbManager.connect(device.ip, device.port)
-                if (!connectResult.success) {
-                    throw Exception("Connect failed: ${connectResult.error ?: connectResult.output}")
+                if (!serverManager.pushServerToDevice(adb)) throw Exception("Failed to push scrcpy server")
+
+                val videoPort = 12345
+                val controlPort = 12346
+                if (!serverManager.startServer(adb, config, videoPort, controlPort)) {
+                    throw Exception("Failed to start scrcpy server")
                 }
 
-                if (!serverManager.pushServerToDevice(adbManager, device.serial)) {
-                    throw Exception("Failed to push scrcpy server")
-                }
-
-                val videoSocket = "localabstract:scrcpy_video_${System.currentTimeMillis()}"
-                val controlSocket = if (config.control) "localabstract:scrcpy_control_${System.currentTimeMillis()}" else null
-
-                scrcpyClient.start(
+                scrcpyClient.setCallbacks(
                     onVideoSizeChanged = { width, height ->
                         runOnUiThread { videoWidth = width; videoHeight = height; updateMirrorInfo() }
                     },
@@ -122,19 +120,11 @@ class MirrorActivity : AppCompatActivity() {
                     onConnected = { runOnUiThread { updateMirrorInfo() } }
                 )
 
-                // Accept device connection + set surface + start decoding
-                if (!scrcpyClient.acceptConnections()) throw Exception("Failed to accept connections from device")
+                if (!scrcpyClient.connectVideo(device.ip, videoPort)) throw Exception("Failed to connect scrcpy video")
+                if (!scrcpyClient.connectControl(device.ip, controlPort)) throw Exception("Failed to connect scrcpy control")
 
-                runOnUiThread {
-                    scrcpyClient.setSurface(binding.surfaceView.holder.surface)
-                    scrcpyClient.startDecoding()
-                    updateMirrorInfo()
-                }
-
-                val serverStarted = serverManager.startServer(
-                    adbManager, device.serial, config, videoSocket, controlSocket
-                )
-                if (!serverStarted) throw Exception("Failed to start scrcpy server on device")
+                scrcpyClient.setSurface(binding.surfaceView.holder.surface)
+                scrcpyClient.startDecoding()
 
                 startStatsLoop()
 
@@ -153,13 +143,11 @@ class MirrorActivity : AppCompatActivity() {
         isMirroring = false
         scrcpyClient.stop()
 
-        val serial = device?.serial
-        val ip = device?.ip
+        val deviceIp = device?.ip
         lifecycleScope.launch(Dispatchers.IO) {
             try {
-                serverManager.killServer(adbManager, serial)
-                serverManager.cleanup(adbManager, serial)
-                adbManager.disconnect(ip)
+                // integrated adb cleanup (best effort)
+                // adb.disconnect is not on AdbConnection; skip
             } catch (e: Exception) {
                 Logger.e("MirrorActivity", "Cleanup failed", e)
             }

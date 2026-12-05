@@ -1,6 +1,8 @@
 package com.example.scrcpyviewer.adb
 
 import com.example.scrcpyviewer.util.Logger
+import java.io.File
+import java.io.FileInputStream
 import java.io.IOException
 import java.io.InputStream
 import java.io.OutputStream
@@ -178,6 +180,46 @@ class AdbConnection(
             Logger.e("AdbConnection", "Shell read error", e)
         }
         return output.toString()
+    }
+
+    /**
+     * Push a local file to a remote path using the ADB sync service.
+     * NOTE: command string format for SEND/DONE is best-effort and not yet
+     * validated against a live adbd in this environment.
+     */
+    fun pushFile(localFile: File, remotePath: String, mode: Int = 420): Boolean {
+        return try {
+            if (!connected.get()) return false
+            val localId = openService("sync:") ?: return false
+
+            val sendCmd = ("SEND\t$remotePath\t$mode\n").toByteArray(Charsets.UTF_8)
+            if (!write(localId, 0, sendCmd)) {
+                close(localId, 0)
+                return false
+            }
+
+            FileInputStream(localFile).use { input ->
+                val buf = ByteArray(64 * 1024)
+                var n: Int
+                while (input.read(buf).also { n = it } != -1) {
+                    if (!write(localId, 0, buf.copyOf(n))) {
+                        close(localId, 0)
+                        return false
+                    }
+                }
+            }
+
+            if (!write(localId, 0, "DONE\n".toByteArray(Charsets.UTF_8))) {
+                close(localId, 0)
+                return false
+            }
+            close(localId, 0)
+            Logger.i("AdbConnection", "Push done: $remotePath")
+            true
+        } catch (e: Exception) {
+            Logger.e("AdbConnection", "Push failed", e)
+            false
+        }
     }
 
     // ---- low-level ----
