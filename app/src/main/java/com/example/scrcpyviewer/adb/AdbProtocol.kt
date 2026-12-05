@@ -1,33 +1,54 @@
 package com.example.scrcpyviewer.adb
 
+import android.content.Context
 import com.example.scrcpyviewer.util.Logger
 import java.io.File
 import java.io.FileInputStream
+import java.io.FileOutputStream
 import java.io.IOException
 import java.io.InputStream
 import java.io.OutputStream
+import java.math.BigInteger
 import java.net.InetSocketAddress
 import java.net.Socket
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.nio.charset.StandardCharsets
+import java.security.KeyFactory
+import java.security.KeyPair
+import java.security.KeyPairGenerator
+import java.security.PrivateKey
+import java.security.PublicKey
+import java.security.Signature
+import java.security.interfaces.RSAPublicKey
+import java.security.spec.PKCS8EncodedKeySpec
+import java.security.spec.X509EncodedKeySpec
+import java.util.Base64
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
 
 /**
- * ADB Wire Protocol implementation.
+ * ADB Wire Protocol implementation with host authentication.
  *
  * Connects directly to an `adbd` instance (WiFi debugging) and speaks the
  * ADB protocol: CNXN / AUTH / OPEN / OKAY / WRTE / CLSE.
  *
- * NOTE: This is a structural implementation. Callers are responsible for
- * invoking it from a background dispatcher (e.g. Dispatchers.IO). It has not
- * been validated end-to-end against a live device in this environment.
+ * Auth flow implemented:
+ *   1. Send CNXN
+ *   2. If adbd replies AUTH RSAPUBLICKEY → send our RSA public key (OpenSSH format)
+ *   3. If adbd replies AUTH TOKEN → sign the challenge with our private key, send AUTH SIGNATURE
+ *   4. adbd replies OKAY → connected (user may need to tap "Allow" on the device)
+ *
+ * The RSA key pair is generated once and stored in the app's private files
+ * (filesDir/adb_keys/) so re-connections reuse the same authorized key.
+ *
+ * NOTE: Not yet validated end-to-end against a live device in this environment.
  */
 class AdbConnection(
     private val host: String,
     private val port: Int = 5555,
-    private val timeoutMs: Int = 10000
+    private val timeoutMs: Int = 10000,
+    private val context: Context? = null
 ) {
 
     private val socket = AtomicReference<Socket?>(null)
@@ -35,6 +56,9 @@ class AdbConnection(
     private val outputStream = AtomicReference<OutputStream?>(null)
     private val connected = AtomicBoolean(false)
     private val authenticated = AtomicBoolean(false)
+
+    /** Lazily generated/loaded RSA key pair used for ADB host auth. */
+    private val keyPair by lazy { generateOrLoadKeyPair() }
 
     private companion object {
         const val ADB_VERSION = 0x01000000
@@ -48,9 +72,13 @@ class AdbConnection(
         const val A_AUTH = 0x48545541  // 'AUTH'
 
         const val ADB_AUTH_TOKEN = 1
+        const val ADB_AUTH_SIGNATURE = 2
         const val ADB_AUTH_RSAPUBLICKEY = 3
 
         const val HEADER_SIZE = 24
+
+        /** Overall handshake deadline (user may need to tap "Allow" on device). */
+        const val HANDSHAKE_TIMEOUT_MS = 30000
     }
 
     data class AdbMessage(
@@ -60,7 +88,7 @@ class AdbConnection(
         val data: ByteArray
     )
 
-    /** Connect to adbd. Returns true if CNXN handshake succeeded. */
+    /** Connect to adbd, performing full ADB host authentication. */
     fun connect(): Boolean {
         return try {
             val sock = Socket()
@@ -75,8 +103,47 @@ class AdbConnection(
 
             sendConnect()
 
-            val response = readMessage()
-            response?.command == A_CNXN
+            // Handshake loop: CNXN / AUTH challenges / OKAY / CLSE
+            val deadline = System.currentTimeMillis() + HANDSHAKE_TIMEOUT_MS
+            var authorized = false
+            var sentPublicKey = false
+
+            while (System.currentTimeMillis() < deadline) {
+                val remaining = deadline - System.currentTimeMillis()
+                if (remaining <= 0) break
+                sock.soTimeout = remaining.toInt().coerceAtLeast(1000)
+
+                val msg = readMessage() ?: break
+                when (msg.command) {
+                    A_CNXN -> {
+                        authorized = true
+                        break
+                    }
+                    A_AUTH -> {
+                        when (msg.arg0) {
+                            ADB_AUTH_RSAPUBLICKEY -> {
+                                if (!sentPublicKey) {
+                                    sendPublicKey()
+                                    sentPublicKey = true
+                                }
+                            }
+                            ADB_AUTH_TOKEN -> {
+                                sendSignature(msg.data)
+                            }
+                            // ADB_AUTH_SIGNATURE not expected from device
+                        }
+                    }
+                    A_OKAY -> {
+                        authorized = true
+                        break
+                    }
+                    A_CLSE -> break
+                }
+            }
+
+            authenticated.set(authorized)
+            Logger.i("AdbConnection", "Handshake authorized=$authorized")
+            authorized
         } catch (e: Exception) {
             Logger.e("AdbConnection", "Connect failed", e)
             disconnect()
@@ -99,23 +166,30 @@ class AdbConnection(
         writeFully(msg.array())
     }
 
-    /** Authenticate with a public key. Token-signing auth is not implemented. */
-    fun authenticate(publicKey: String): Boolean {
-        return try {
-            val payload = ("AUTH $publicKey\u0000").toByteArray(StandardCharsets.US_ASCII)
-            sendMessage(A_AUTH, ADB_AUTH_RSAPUBLICKEY, 0, payload)
+    /** Send our RSA public key in OpenSSH format as AUTH RSAPUBLICKEY. */
+    private fun sendPublicKey() {
+        val kp = keyPair
+        val pubKey = kp.public as RSAPublicKey
+        val encoded = pubKey.encoded // X.509 SubjectPublicKeyInfo DER
+        val b64 = Base64.getEncoder().encodeToString(encoded)
+        val sshKey = "ssh-rsa $b64 scrcpy-viewer@android"
+        val payload = sshKey.toByteArray(StandardCharsets.US_ASCII)
+        sendMessage(A_AUTH, ADB_AUTH_RSAPUBLICKEY, 0, payload)
+        Logger.i("AdbConnection", "Sent RSAPUBLICKEY")
+    }
 
-            val response = readMessage()
-            if (response?.command == A_AUTH && response.arg0 == ADB_AUTH_TOKEN) {
-                Logger.w("AdbConnection", "Token signature auth required but not implemented")
-                return false
-            }
-
-            authenticated.set(response?.command == A_OKAY)
-            authenticated.get()
+    /** Sign the auth token and send as AUTH SIGNATURE. */
+    private fun sendSignature(token: ByteArray) {
+        try {
+            val kp = keyPair
+            val sig = Signature.getInstance("SHA256withRSA")
+            sig.initSign(kp.private)
+            sig.update(token)
+            val signature = sig.sign()
+            sendMessage(A_AUTH, ADB_AUTH_SIGNATURE, 0, signature)
+            Logger.i("AdbConnection", "Sent AUTH SIGNATURE")
         } catch (e: Exception) {
-            Logger.e("AdbConnection", "Auth failed", e)
-            false
+            Logger.e("AdbConnection", "Failed to sign auth token", e)
         }
     }
 
@@ -167,7 +241,6 @@ class AdbConnection(
                 when (msg.command) {
                     A_WRTE -> {
                         output.append(String(msg.data, StandardCharsets.UTF_8))
-                        // Acknowledge
                         sendMessage(A_OKAY, msg.arg1, msg.arg0, byteArrayOf())
                     }
                     A_CLSE -> {
@@ -184,8 +257,6 @@ class AdbConnection(
 
     /**
      * Push a local file to a remote path using the ADB sync service.
-     * NOTE: command string format for SEND/DONE is best-effort and not yet
-     * validated against a live adbd in this environment.
      */
     fun pushFile(localFile: File, remotePath: String, mode: Int = 420): Boolean {
         return try {
@@ -289,6 +360,52 @@ class AdbConnection(
         var sum = 0L
         for (b in data) sum += (b.toInt() and 0xFF)
         return (sum and 0xFFFFFFFFL).toInt()
+    }
+
+    // ---- RSA key management ----
+
+    private fun generateOrLoadKeyPair(): KeyPair {
+        val dir = context?.filesDir?.let { File(it, "adb_keys") }
+            ?: throw IllegalStateException("AdbConnection needs a Context to store keys")
+        dir.mkdirs()
+
+        val privFile = File(dir, "adbkey")
+        val pubFile = File(dir, "adbkey.pub")
+
+        // Try to load existing keys
+        val loaded = loadKeyPair(dir, ksf = KeyFactory.getInstance("RSA"))
+        if (loaded != null) return loaded
+
+        // Generate a fresh 2048-bit RSA key pair
+        val kpg = KeyPairGenerator.getInstance("RSA")
+        kpg.initialize(2048)
+        val kp = kpg.generateKeyPair()
+
+        // Persist: private key (PKCS#8 DER), public key (X.509 SPKI DER)
+        val privEncoded = kp.private.encoded ?: throw IOException("Private key encoding is null")
+        val pubEncoded = kp.public.encoded ?: throw IOException("Public key encoding is null")
+        FileOutputStream(privFile).use { fos -> fos.write(privEncoded) }
+        FileOutputStream(pubFile).use { fos -> fos.write(pubEncoded) }
+
+        Logger.i("AdbConnection", "Generated new ADB host key in ${dir.absolutePath}")
+        return kp
+    }
+
+    private fun loadKeyPair(dir: File, ksf: KeyFactory): KeyPair? {
+        return try {
+            val privFile = File(dir, "adbkey")
+            val pubFile = File(dir, "adbkey.pub")
+            if (!privFile.exists() || !pubFile.exists()) return null
+
+            val privDer = privFile.readBytes()
+            val pubDer = pubFile.readBytes()
+            val privKey = ksf.generatePrivate(PKCS8EncodedKeySpec(privDer))
+            val pubKey = ksf.generatePublic(X509EncodedKeySpec(pubDer))
+            KeyPair(pubKey, privKey)
+        } catch (e: Exception) {
+            Logger.w("AdbConnection", "Failed to load stored ADB key, will regenerate", e)
+            null
+        }
     }
 
     fun isConnected(): Boolean = connected.get()

@@ -50,7 +50,7 @@ class MirrorActivity : AppCompatActivity() {
         serverManager = ScrcpyServerManager(this)
         scrcpyClient = ScrcpyClient(config, stats)
 
-        adb = AdbConnection(device?.ip ?: "127.0.0.1", device?.port ?: 5555)
+        adb = AdbConnection(device?.ip ?: "127.0.0.1", device?.port ?: 5555, context = this)
 
         setupViews()
         setupGestures()

@@ -84,7 +84,7 @@ class MainActivity : AppCompatActivity() {
         binding.tvConnectionStatus.setTextColor(getColor(R.color.orange_500))
 
         lifecycleScope.launch {
-            val adb = AdbConnection(ip, port)
+            val adb = AdbConnection(ip, port, context = this@MainActivity)
             val connected = adb.connect()
             runOnUiThread {
                 binding.btnConnect.isEnabled = true
