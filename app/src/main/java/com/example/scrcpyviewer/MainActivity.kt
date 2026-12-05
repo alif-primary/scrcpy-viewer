@@ -1,0 +1,302 @@
+package com.example.scrcpyviewer
+
+import android.content.Intent
+import android.os.Bundle
+import android.view.Menu
+import android.view.MenuItem
+import android.view.View
+import android.widget.Toast
+import androidx.appcompat.app.AppCompatActivity
+import androidx.lifecycle.lifecycleScope
+import com.example.scrcpyviewer.adb.AdbCommandManager
+import com.example.scrcpyviewer.databinding.ActivityMainBinding
+import com.example.scrcpyviewer.model.DeviceInfo
+import com.example.scrcpyviewer.ui.AdbTerminalActivity
+import com.example.scrcpyviewer.ui.DeviceConnectionActivity
+import com.example.scrcpyviewer.ui.MirrorActivity
+import com.example.scrcpyviewer.util.Logger
+import kotlinx.coroutines.launch
+
+class MainActivity : AppCompatActivity() {
+
+    private lateinit var binding: ActivityMainBinding
+    private lateinit var adbManager: AdbCommandManager
+    private val pairedDevices = mutableListOf<DeviceInfo>()
+    private var isScanning = false
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        binding = ActivityMainBinding.inflate(layoutInflater)
+        setContentView(binding.root)
+
+        adbManager = AdbCommandManager(this)
+
+        setupToolbar()
+        setupViews()
+        initializeAdb()
+        loadPairedDevices()
+    }
+
+    private fun setupToolbar() {
+        setSupportActionBar(binding.toolbar)
+        supportActionBar?.setDisplayShowTitleEnabled(true)
+    }
+
+    private fun setupViews() {
+        // Connect button
+        binding.btnConnect.setOnClickListener { connectToDevice() }
+        
+        // Pair button
+        binding.btnPair.setOnClickListener { 
+            val intent = Intent(this, DeviceConnectionActivity::class.java)
+            startActivity(intent)
+        }
+        
+        // Mirror buttons
+        binding.btnStartMirror.setOnClickListener { startMirroring() }
+        binding.btnStopMirror.setOnClickListener { stopMirroring() }
+        
+        // FAB Settings
+        binding.fabSettings.setOnClickListener { showSettings() }
+        
+        // Initially hide mirror card and paired devices card
+        binding.mirrorCard.visibility = View.GONE
+        binding.pairedDevicesCard.visibility = View.GONE
+    }
+
+    private fun initializeAdb() {
+        lifecycleScope.launch {
+            val success = adbManager.initialize()
+            if (success) {
+                Logger.i("MainActivity", "ADB initialized")
+            } else {
+                Logger.w("MainActivity", "ADB not available")
+                runOnUiThread {
+                    binding.tvConnectionStatus.text = "ADB not available - install Termux with android-tools"
+                    binding.tvConnectionStatus.setTextColor(getColor(R.color.orange_500))
+                }
+            }
+        }
+    }
+
+    private fun connectToDevice() {
+        val ip = binding.etIpAddress.text.toString().trim()
+        val portStr = binding.etPort.text.toString().trim()
+        val port = portStr.toIntOrNull() ?: 5555
+
+        if (ip.isBlank()) {
+            binding.etIpAddress.error = "Enter IP address"
+            return
+        }
+
+        binding.btnConnect.isEnabled = false
+        binding.tvConnectionStatus.text = "Connecting..."
+        binding.tvConnectionStatus.setTextColor(getColor(R.color.orange_500))
+
+        lifecycleScope.launch {
+            val result = adbManager.connect(ip, port)
+            runOnUiThread {
+                binding.btnConnect.isEnabled = true
+                if (result.success) {
+                    binding.tvConnectionStatus.text = "Connected to $ip:$port"
+                    binding.tvConnectionStatus.setTextColor(getColor(R.color.green_500))
+                    showMirrorCard()
+                    savePairedDevice(ip, port)
+                    Toast.makeText(this@MainActivity, "Connected successfully", Toast.LENGTH_SHORT).show()
+                } else {
+                    binding.tvConnectionStatus.text = "Connection failed: ${result.error ?: result.output}"
+                    binding.tvConnectionStatus.setTextColor(getColor(R.color.red_500))
+                    Toast.makeText(this@MainActivity, "Failed: ${result.error ?: result.output}", Toast.LENGTH_LONG).show()
+                }
+            }
+        }
+    }
+
+    private fun startMirroring() {
+        val ip = binding.etIpAddress.text.toString().trim()
+        val portStr = binding.etPort.text.toString().trim()
+        val port = portStr.toIntOrNull() ?: 5555
+
+        if (ip.isBlank()) return
+
+        val device = DeviceInfo(
+            ip = ip,
+            port = port,
+            isConnected = true,
+            isAuthorized = true
+        )
+
+        val intent = Intent(this, MirrorActivity::class.java)
+        intent.putExtra("device", device)
+        startActivity(intent)
+    }
+
+    private fun stopMirroring() {
+        // Stop mirroring service
+        Toast.makeText(this, "Mirroring stopped", Toast.LENGTH_SHORT).show()
+        binding.tvMirrorStatus.text = getString(R.string.mirroring_stopped)
+        binding.tvMirrorStatus.setTextColor(getColor(R.color.gray_500))
+        binding.btnStartMirror.visibility = View.VISIBLE
+        binding.btnStopMirror.visibility = View.GONE
+    }
+
+    private fun showMirrorCard() {
+        binding.mirrorCard.visibility = View.VISIBLE
+        binding.btnStartMirror.visibility = View.VISIBLE
+        binding.btnStopMirror.visibility = View.GONE
+        binding.tvMirrorStatus.text = getString(R.string.mirroring_stopped)
+    }
+
+    private fun showSettings() {
+        // TODO: Show settings dialog
+        Toast.makeText(this, "Settings coming soon", Toast.LENGTH_SHORT).show()
+    }
+
+    private fun savePairedDevice(ip: String, port: Int) {
+        val device = DeviceInfo(
+            ip = ip,
+            port = port,
+            isPaired = true,
+            model = "Android Device",
+            deviceName = "$ip:$port"
+        )
+        
+        // Check if already exists
+        if (!pairedDevices.any { it.ip == ip && it.port == port }) {
+            pairedDevices.add(0, device)
+            savePairedDevicesToPrefs()
+            updatePairedDevicesList()
+        }
+    }
+
+    private fun loadPairedDevices() {
+        // TODO: Load from SharedPreferences
+        if (pairedDevices.isNotEmpty()) {
+            binding.pairedDevicesCard.visibility = View.VISIBLE
+            updatePairedDevicesList()
+        }
+    }
+
+    private fun savePairedDevicesToPrefs() {
+        // TODO: Save to SharedPreferences
+    }
+
+    private fun updatePairedDevicesList() {
+        binding.rvPairedDevices.adapter = PairedDeviceAdapter(
+            pairedDevices,
+            onConnect = { device ->
+                binding.etIpAddress.setText(device.ip)
+                binding.etPort.setText(device.port.toString())
+                connectToDevice()
+            },
+            onRemove = { device ->
+                pairedDevices.remove(device)
+                savePairedDevicesToPrefs()
+                updatePairedDevicesList()
+                if (pairedDevices.isEmpty()) {
+                    binding.pairedDevicesCard.visibility = View.GONE
+                }
+            }
+        )
+        
+        binding.tvNoPairedDevices.visibility = if (pairedDevices.isEmpty()) View.VISIBLE else View.GONE
+    }
+
+    override fun onCreateOptionsMenu(menu: Menu?): Boolean {
+        menuInflater.inflate(R.menu.menu_main, menu)
+        return true
+    }
+
+    override fun onOptionsItemSelected(item: MenuItem): Boolean {
+        return when (item.itemId) {
+            R.id.action_settings -> {
+                showSettings()
+                true
+            }
+            R.id.action_scan -> {
+                scanNetwork()
+                true
+            }
+            R.id.action_terminal -> {
+                openTerminal()
+                true
+            }
+            R.id.action_about -> {
+                showAboutDialog()
+                true
+            }
+            else -> super.onOptionsItemSelected(item)
+        }
+    }
+
+    private fun scanNetwork() {
+        if (isScanning) return
+        isScanning = true
+        binding.tvConnectionStatus.text = getString(R.string.scanning)
+        binding.tvConnectionStatus.setTextColor(getColor(R.color.orange_500))
+        
+        // TODO: Implement network scanning
+        lifecycleScope.launch {
+            // Simulate scan
+            kotlinx.coroutines.delay(2000)
+            runOnUiThread {
+                isScanning = false
+                binding.tvConnectionStatus.text = "Scan complete - no devices found"
+                binding.tvConnectionStatus.setTextColor(getColor(R.color.gray_500))
+                Toast.makeText(this@MainActivity, "Network scan not fully implemented", Toast.LENGTH_SHORT).show()
+            }
+        }
+    }
+
+    private fun openTerminal() {
+        val device = DeviceInfo(
+            ip = binding.etIpAddress.text.toString().trim(),
+            port = binding.etPort.text.toString().trim().toIntOrNull() ?: 5555,
+            isConnected = binding.tvConnectionStatus.text.toString().contains("Connected"),
+            isAuthorized = binding.tvConnectionStatus.text.toString().contains("Connected")
+        )
+        
+        val intent = Intent(this, AdbTerminalActivity::class.java)
+        intent.putExtra("device", device)
+        startActivity(intent)
+    }
+
+    private fun showAboutDialog() {
+        androidx.appcompat.app.AlertDialog.Builder(this)
+            .setTitle("Scrcpy Viewer")
+            .setMessage("Version 1.0.0\n\nAndroid screen mirroring via ADB over WiFi\n\nBuilt with scrcpy protocol")
+            .setPositiveButton("OK", null)
+            .show()
+    }
+}
+
+// Simple adapter for paired devices
+class PairedDeviceAdapter(
+    private val devices: List<DeviceInfo>,
+    private val onConnect: (DeviceInfo) -> Unit,
+    private val onRemove: (DeviceInfo) -> Unit
+) : androidx.recyclerview.widget.RecyclerView.Adapter<PairedDeviceAdapter.ViewHolder>() {
+
+    inner class ViewHolder(view: android.view.View) : androidx.recyclerview.widget.RecyclerView.ViewHolder(view) {
+        val tvName: android.widget.TextView = view.findViewById(R.id.tvDeviceName)
+        val tvAddress: android.widget.TextView = view.findViewById(R.id.tvDeviceAddress)
+        val btnConnect: com.google.android.material.button.MaterialButton = view.findViewById(R.id.btnConnectDevice)
+        val btnRemove: com.google.android.material.button.MaterialButton = view.findViewById(R.id.btnRemoveDevice)
+    }
+
+    override fun onCreateViewHolder(parent: android.view.ViewGroup, viewType: Int): ViewHolder {
+        val view = android.view.LayoutInflater.from(parent.context)
+            .inflate(R.layout.item_paired_device, parent, false)
+        return ViewHolder(view)
+    }
+
+    override fun onBindViewHolder(holder: ViewHolder, position: Int) {
+        val device = devices[position]
+        holder.tvName.text = device.displayName
+        holder.tvAddress.text = device.connectionString
+        holder.btnConnect.setOnClickListener { onConnect(device) }
+        holder.btnRemove.setOnClickListener { onRemove(device) }
+    }
+
+    override fun getItemCount(): Int = devices.size
+}

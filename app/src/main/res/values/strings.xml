@@ -1,0 +1,37 @@
+<resources>
+    <string name="app_name">Scrcpy Viewer</string>
+    <string name="connect_device">Connect Device</string>
+    <string name="ip_address">IP Address</string>
+    <string name="port">Port</string>
+    <string name="connect">Connect</string>
+    <string name="disconnect">Disconnect</string>
+    <string name="scanning">Scanning for devices…</string>
+    <string name="connected">Connected</string>
+    <string name="disconnected">Disconnected</string>
+    <string name="connection_failed">Connection failed</string>
+    <string name="enter_ip_address">Enter device IP address</string>
+    <string name="enter_port">Enter port (default: 5555)</string>
+    <string name="wifi_debugging_help">Enable WiFi debugging on target device:\nSettings → Developer options → Wireless debugging\n\nThen pair with pairing code or use:\nadb connect &lt;ip&gt;:5555</string>
+    <string name="pair_device">Pair New Device</string>
+    <string name="pairing_code">Pairing Code</string>
+    <string name="pairing_port">Pairing Port</string>
+    <string name="paired_devices">Paired Devices</string>
+    <string name="no_paired_devices">No paired devices found</string>
+    <string name="start_mirroring">Start Mirroring</string>
+    <string name="stop_mirroring">Stop Mirroring</string>
+    <string name="mirroring_active">Mirroring active</string>
+    <string name="mirroring_stopped">Mirroring stopped</string>
+    <string name="error_generic">An error occurred</string>
+    <string name="permission_denied">Permission denied</string>
+    <string name="scrcpy_server_not_found">scrcpy server not found in assets</string>
+    <string name="video_decode_error">Video decode error</string>
+    <string name="settings">Settings</string>
+    <string name="video_bitrate">Video Bitrate (Mbps)</string>
+    <string name="max_fps">Max FPS</string>
+    <string name="resolution">Max Resolution</string>
+    <string name="show_touches">Show Touches</string>
+    <string name="stay_awake">Stay Awake</string>
+    <string name="control_enabled">Control Device</string>
+    <string name="audio_forwarding">Audio Forwarding</string>
+    <string name="crop_to_fit">Crop to Fit</string>
+</resources>
