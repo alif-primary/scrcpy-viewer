@@ -22,6 +22,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var binding: ActivityMainBinding
     private val pairedDevices = mutableListOf<DeviceInfo>()
     private var isScanning = false
+    private lateinit var lastAdb: AdbConnection
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -85,18 +86,37 @@ class MainActivity : AppCompatActivity() {
 
         lifecycleScope.launch {
             val adb = AdbConnection(ip, port, context = this@MainActivity)
-            val connected = adb.connect()
+            val result = adb.connect()
+            lastAdb = adb
             runOnUiThread {
                 binding.btnConnect.isEnabled = true
-                if (connected) {
-                    binding.tvConnectionStatus.text = "Connected to $ip:$port"
-                    binding.tvConnectionStatus.setTextColor(getColor(R.color.green_500))
-                    showMirrorCard()
-                    Toast.makeText(this@MainActivity, "Connected successfully", Toast.LENGTH_SHORT).show()
-                } else {
-                    binding.tvConnectionStatus.text = "Connection failed - check device wireless debugging"
-                    binding.tvConnectionStatus.setTextColor(getColor(R.color.red_500))
-                    Toast.makeText(this@MainActivity, "Failed to connect", Toast.LENGTH_LONG).show()
+                when (result) {
+                    AdbConnection.ConnectResult.OK -> {
+                        binding.tvConnectionStatus.text = "Connected to $ip:$port"
+                        binding.tvConnectionStatus.setTextColor(getColor(R.color.green_500))
+                        showMirrorCard()
+                        Toast.makeText(this@MainActivity, "Connected successfully", Toast.LENGTH_SHORT).show()
+                    }
+                    AdbConnection.ConnectResult.WAITING_USER -> {
+                        binding.tvConnectionStatus.text = "Tap 'Allow' on your device, then retry"
+                        binding.tvConnectionStatus.setTextColor(getColor(R.color.orange_500))
+                        Toast.makeText(this@MainActivity, "Authorize the device when prompted", Toast.LENGTH_LONG).show()
+                    }
+                    AdbConnection.ConnectResult.TIMEOUT -> {
+                        binding.tvConnectionStatus.text = "Handshake timed out - retry"
+                        binding.tvConnectionStatus.setTextColor(getColor(R.color.red_500))
+                        Toast.makeText(this@MainActivity, "Connection timed out", Toast.LENGTH_LONG).show()
+                    }
+                    AdbConnection.ConnectResult.CONNECT_ERROR -> {
+                        binding.tvConnectionStatus.text = "Cannot reach $ip:$port"
+                        binding.tvConnectionStatus.setTextColor(getColor(R.color.red_500))
+                        Toast.makeText(this@MainActivity, "Cannot reach device", Toast.LENGTH_LONG).show()
+                    }
+                    AdbConnection.ConnectResult.FAILED -> {
+                        binding.tvConnectionStatus.text = "Connection failed - check device wireless debugging"
+                        binding.tvConnectionStatus.setTextColor(getColor(R.color.red_500))
+                        Toast.makeText(this@MainActivity, "Failed to connect", Toast.LENGTH_LONG).show()
+                    }
                 }
             }
         }

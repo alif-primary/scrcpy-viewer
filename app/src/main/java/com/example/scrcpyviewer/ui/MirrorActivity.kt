@@ -100,8 +100,17 @@ class MirrorActivity : AppCompatActivity() {
 
         lifecycleScope.launch(Dispatchers.IO) {
             try {
-                val adb = AdbConnection(device.ip, device.port)
-                if (!adb.connect()) throw Exception("ADB connect failed")
+                // Use the class-level adb (created in onCreate with Context for key storage)
+                val result = adb.connect()
+                when (result) {
+                    AdbConnection.ConnectResult.OK -> { /* proceed */ }
+                    AdbConnection.ConnectResult.WAITING_USER,
+                    AdbConnection.ConnectResult.TIMEOUT,
+                    AdbConnection.ConnectResult.CONNECT_ERROR,
+                    AdbConnection.ConnectResult.FAILED -> {
+                        throw Exception("ADB connect failed: $result - authorize on device and retry")
+                    }
+                }
 
                 if (!serverManager.pushServerToDevice(adb)) throw Exception("Failed to push scrcpy server")
 

@@ -78,7 +78,7 @@ class AdbConnection(
         const val HEADER_SIZE = 24
 
         /** Overall handshake deadline (user may need to tap "Allow" on device). */
-        const val HANDSHAKE_TIMEOUT_MS = 30000
+        const val HANDSHAKE_TIMEOUT_MS = 60000
     }
 
     data class AdbMessage(
@@ -88,10 +88,21 @@ class AdbConnection(
         val data: ByteArray
     )
 
+    /** Result of a connect attempt. */
+    enum class ConnectResult {
+        OK,              // Handshake complete, authorized
+        WAITING_USER,    // Waiting for user to tap "Allow" on device (need retry)
+        FAILED,          // Connection/auth failed
+        TIMEOUT,         // Handshake timed out
+        CONNECT_ERROR,   // Socket connect failed
+    }
+
     /** Connect to adbd, performing full ADB host authentication. */
-    fun connect(): Boolean {
+    fun connect(): ConnectResult {
+        var result: ConnectResult = ConnectResult.FAILED
+        var sock: Socket? = null
         return try {
-            val sock = Socket()
+            sock = Socket()
             sock.soTimeout = timeoutMs
             sock.connect(InetSocketAddress(host, port), timeoutMs)
             sock.tcpNoDelay = true
@@ -105,18 +116,22 @@ class AdbConnection(
 
             // Handshake loop: CNXN / AUTH challenges / OKAY / CLSE
             val deadline = System.currentTimeMillis() + HANDSHAKE_TIMEOUT_MS
-            var authorized = false
             var sentPublicKey = false
 
             while (System.currentTimeMillis() < deadline) {
                 val remaining = deadline - System.currentTimeMillis()
-                if (remaining <= 0) break
+                if (remaining <= 0) {
+                    Logger.w("AdbConnection", "Handshake timed out")
+                    break
+                }
                 sock.soTimeout = remaining.toInt().coerceAtLeast(1000)
 
                 val msg = readMessage() ?: break
                 when (msg.command) {
                     A_CNXN -> {
-                        authorized = true
+                        Logger.i("AdbConnection", "Received CNXN - authorized")
+                        authenticated.set(true)
+                        result = ConnectResult.OK
                         break
                     }
                     A_AUTH -> {
@@ -130,24 +145,43 @@ class AdbConnection(
                             ADB_AUTH_TOKEN -> {
                                 sendSignature(msg.data)
                             }
-                            // ADB_AUTH_SIGNATURE not expected from device
                         }
                     }
                     A_OKAY -> {
-                        authorized = true
+                        Logger.i("AdbConnection", "Received OKAY - authorized")
+                        authenticated.set(true)
+                        result = ConnectResult.OK
                         break
                     }
-                    A_CLSE -> break
+                    A_CLSE -> {
+                        Logger.w("AdbConnection", "Received CLSE during handshake")
+                        result = ConnectResult.FAILED
+                        break
+                    }
                 }
             }
 
-            authenticated.set(authorized)
-            Logger.i("AdbConnection", "Handshake authorized=$authorized")
-            authorized
+            if (result == ConnectResult.TIMEOUT) {
+                Logger.w("AdbConnection", "Handshake loop ended without OKAY")
+            }
+            result
+        } catch (e: IOException) {
+            Logger.e("AdbConnection", "Socket connect failed", e)
+            disconnect()
+            ConnectResult.CONNECT_ERROR
         } catch (e: Exception) {
             Logger.e("AdbConnection", "Connect failed", e)
             disconnect()
-            false
+            ConnectResult.FAILED
+        } finally {
+            // Don't close sock if we succeeded; caller owns the socket
+            if (result != ConnectResult.OK) {
+                sock?.close()
+                socket.set(null)
+                inputStream.set(null)
+                outputStream.set(null)
+                connected.set(false)
+            }
         }
     }
 
