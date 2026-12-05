@@ -1,11 +1,13 @@
 package com.example.scrcpyviewer
 
+import android.content.Context
 import android.content.Intent
 import android.os.Bundle
 import android.view.Menu
 import android.view.MenuItem
 import android.view.View
 import android.widget.Toast
+import android.net.wifi.WifiManager
 import androidx.appcompat.app.AppCompatActivity
 import androidx.lifecycle.lifecycleScope
 import com.example.scrcpyviewer.adb.AdbConnection
@@ -16,6 +18,8 @@ import com.example.scrcpyviewer.ui.DeviceConnectionActivity
 import com.example.scrcpyviewer.ui.MirrorActivity
 import com.example.scrcpyviewer.util.Logger
 import kotlinx.coroutines.launch
+import java.net.InetSocketAddress
+import java.net.Socket
 
 class MainActivity : AppCompatActivity() {
 
@@ -244,19 +248,58 @@ class MainActivity : AppCompatActivity() {
         isScanning = true
         binding.tvConnectionStatus.text = getString(R.string.scanning)
         binding.tvConnectionStatus.setTextColor(getColor(R.color.orange_500))
-        
-        // TODO: Implement network scanning
+
         lifecycleScope.launch {
-            // Simulate scan
-            kotlinx.coroutines.delay(2000)
+            val found = scanForAdbDevices()
             runOnUiThread {
                 isScanning = false
-                binding.tvConnectionStatus.text = "Scan complete - no devices found"
-                binding.tvConnectionStatus.setTextColor(getColor(R.color.gray_500))
-                Toast.makeText(this@MainActivity, "Network scan not fully implemented", Toast.LENGTH_SHORT).show()
+                if (found != null) {
+                    binding.tvConnectionStatus.text = "Found device: ${found.ip}:${found.port}"
+                    binding.tvConnectionStatus.setTextColor(getColor(R.color.green_500))
+                    Toast.makeText(this@MainActivity, "Device found at ${found.ip}:${found.port}", Toast.LENGTH_SHORT).show()
+                } else {
+                    binding.tvConnectionStatus.text = "Scan complete - no devices found"
+                    binding.tvConnectionStatus.setTextColor(getColor(R.color.gray_500))
+                    Toast.makeText(this@MainActivity, "No new scrcpy devices found", Toast.LENGTH_SHORT).show()
+                }
             }
         }
     }
+
+    private fun scanForAdbDevices(): FoundDevice? {
+        return try {
+            val wifiManager = applicationContext.getSystemService(Context.WIFI_SERVICE) as WifiManager
+            val ipInt = wifiManager.connectionInfo?.ipAddress ?: 0
+            if (ipInt == 0) return null
+
+            val ipBytes = byteArrayOf(
+                ((ipInt shr 24) and 0xFF).toByte(),
+                ((ipInt shr 16) and 0xFF).toByte(),
+                ((ipInt shr 8) and 0xFF).toByte(),
+                (ipInt and 0xFF).toByte()
+            )
+            val prefix = "${ipBytes[0].toInt() and 0xFF}.${ipBytes[1].toInt() and 0xFF}.${ipBytes[2].toInt() and 0xFF}"
+            val port = 5555
+
+            for (i in 1..254) {
+                val candidate = "$prefix.$i"
+                if (candidate == "0.0.0.0") continue
+                try {
+                    val socket = Socket()
+                    socket.connect(InetSocketAddress(candidate, port), 1500)
+                    socket.close()
+                    return FoundDevice(candidate, port)
+                } catch (e: Exception) {
+                    // host not reachable / closed port - keep scanning
+                }
+            }
+            null
+        } catch (e: Exception) {
+            null
+        }
+    }
+
+    private data class FoundDevice(val ip: String, val port: Int)
 
     private fun openTerminal() {
         val device = DeviceInfo(

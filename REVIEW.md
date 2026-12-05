@@ -192,3 +192,38 @@ Verification after this turn: `gradlew assembleDebug` -> `BUILD SUCCESSFUL`. No 
 
 - **Verified:** project structure; Gradle build; Kotlin compiles; resources/manifest; scpcy-server bundled in APK; code review + fixes listed above; **integrated-ADB mirroring flow compiles** (post-refactor build successful).
 - **Not verified:** runtime on a device; scpcy v5 protocol/args; control messages; sync push format; scpyp `tcp:` socket names; raw ADB auth/pairing/push/forward; on-device ADB binary; services; release signing; Jetifier full effect. No claim of working mirroring is made.
+
+## Latest turn: second bug-fix pass (ADB handshake, RSA key, touch, server start, scan)
+
+After the user said "Doesn't work and search for new device doesn't work either",
+the following real bugs were found by re-reading the code and fixed (build re-run:
+`BUILD SUCCESSFUL`):
+
+1. **`AdbProtocol.sendConnect()` — CNXN header was assembled incorrectly** (critical).
+   The header fields were written in the wrong slots: `dataLength` was written as `0`
+   and the checksum as the payload size, so the peer could never parse a valid
+   CNXN packet. Fixed to: command / arg0(version) / arg1(maxPayload) / dataLength /
+   checksum / magic / data.
+2. **`AdbProtocol.sendPublicKey()` — RSA key sent as X.509 DER** instead of the
+   OpenSSH wire format required by `AUTH RSAPUBLICKEY` (blob = string("ssh-rsa") +
+   string("ssh-rsa") + uint32(0) + uint32(e) + mpint(modulus)). Fixed.
+3. **`ScrcpyClient.sendTouch()` — buffer overflow** (critical): allocated 20 bytes
+   but inject_touch payload is 24 bytes (type/action/pointerId + x/y/pressure floats).
+   First touch would crash.
+4. **`ScrcpyServerManager.startServer()` — broken launch command**: used `&`
+   backgrounding (shell exits immediately → sync/start never completes) and read
+   the (never-returning) foreground shell stream. Now uses new
+   `AdbConnection.startShellProcess()` (open shell service + WRTE start command,
+   keep session open) and passes `--max-size` as `WxH`.
+
+5. **`MainActivity.scanNetwork()` — hardcoded TODO**: the scan button always
+   simulated "no devices found". Replaced with a real subnet scan: get the
+   WiFi interface IP via `WifiManager`, probe 1..254 on port 5555 with TCP sockets,
+   report the first live ADB endpoint.
+
+6. Compile fixes in this pass: `RSAPublicKey` exposes `getPublicExponent()`
+   (Kotlin property `publicExponent`); `NsdManager` lives in `android.net.nsd`
+   (not `android.net`); `NsdManager.NsdServiceType` is unavailable in this SDK
+   build, so the scan was reimplemented without NsdManager.
+
+Verification after this turn: `gradlew clean assembleDebug` → `BUILD SUCCESSFUL`.

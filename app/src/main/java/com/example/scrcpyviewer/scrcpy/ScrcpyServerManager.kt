@@ -8,6 +8,7 @@ import com.example.scrcpyviewer.util.Logger
 import java.io.File
 import java.io.FileOutputStream
 import java.io.IOException
+import kotlinx.coroutines.delay
 
 /**
  * Manages the scrcpy-server binary on the target device using the integrated
@@ -96,11 +97,16 @@ class ScrcpyServerManager(private val context: Context) {
         args.add("--video-socket=tcp:$videoPort")
         args.add("--control-socket=tcp:$controlPort")
 
-        val cmd = "CLASSPATH=$DEVICE_PATH app_process / $MAIN_CLASS $SERVER_VERSION " +
-            "${args.joinToString(" ")} >/dev/null 2>&1 &"
+        val cmd = "CLASSPATH=$DEVICE_PATH app_process / $MAIN_CLASS ${args.joinToString(" ")} >/dev/null 2>&1"
 
-        val result = adb.shell(cmd)
-        return result != null && result.isNotEmpty()
+        if (!adb.startShellProcess(cmd)) {
+            Logger.e("ScrcpyServerManager", "Failed to start scrcpy server via adb shell")
+            return false
+        }
+
+        // scrcpy-server runs in foreground; give it time to bind the TCP ports
+        delay(3000)
+        return true
     }
 
     suspend fun killServer(adb: AdbConnection): Boolean {

@@ -2,6 +2,7 @@ package com.example.scrcpyviewer.adb
 
 import android.content.Context
 import com.example.scrcpyviewer.util.Logger
+import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
@@ -186,26 +187,55 @@ class AdbConnection(
     }
 
     private fun sendConnect() {
-        val payload = "host::\u0000".toByteArray(StandardCharsets.US_ASCII)
-        val msg = ByteBuffer.allocate(HEADER_SIZE + payload.size).order(ByteOrder.LITTLE_ENDIAN).apply {
-            putInt(A_CNXN)
-            putInt(ADB_VERSION)
-            putInt(MAX_PAYLOAD)
-            putInt(0) // arg1
-            putInt(payload.size)
-            putInt(calculateChecksum(payload))
-            putInt(A_CNXN xor 0xFFFFFFFF.toInt()) // magic
-            put(payload)
-        }
-        writeFully(msg.array())
+        val payload = "${host}:${port}\u0000".toByteArray(StandardCharsets.US_ASCII)
+        val magic = A_CNXN xor 0xFFFFFFFF.toInt()
+        val header = ByteBuffer.allocate(HEADER_SIZE + payload.size).order(ByteOrder.LITTLE_ENDIAN).apply {
+            putInt(A_CNXN)                         // command
+            putInt(ADB_VERSION)                    // arg0 - protocol version
+            putInt(MAX_PAYLOAD)                    // arg1 - max payload size
+            putInt(payload.size)                   // dataLength
+            putInt(calculateChecksum(payload))    // dataChecksum
+            putInt(magic)                          // magic
+            put(payload)                           // data
+        }.array()
+        writeFully(header)
     }
 
     /** Send our RSA public key in OpenSSH format as AUTH RSAPUBLICKEY. */
     private fun sendPublicKey() {
         val kp = keyPair
         val pubKey = kp.public as RSAPublicKey
-        val encoded = pubKey.encoded // X.509 SubjectPublicKeyInfo DER
-        val b64 = Base64.getEncoder().encodeToString(encoded)
+        val n = pubKey.modulus
+        val e = pubKey.publicExponent
+
+        fun intBytes(v: Int): ByteArray {
+            val out = ByteArray(4)
+            out[0] = ((v shr 24) and 0xFF).toByte()
+            out[1] = ((v shr 16) and 0xFF).toByte()
+            out[2] = ((v shr 8) and 0xFF).toByte()
+            out[3] = (v and 0xFF).toByte()
+            return out
+        }
+
+        fun stringBytes(s: String): ByteArray {
+            val b = s.toByteArray(StandardCharsets.US_ASCII)
+            val lenBytes = ByteArray(4)
+            lenBytes[0] = ((b.size shr 24) and 0xFF).toByte()
+            lenBytes[1] = ((b.size shr 16) and 0xFF).toByte()
+            lenBytes[2] = ((b.size shr 8) and 0xFF).toByte()
+            lenBytes[3] = (b.size and 0xFF).toByte()
+            return lenBytes + b
+        }
+
+        val modulusBytes = n.toByteArray()
+        val paddedModulus = if (modulusBytes.isNotEmpty() && (modulusBytes[0].toInt() and 0x80) != 0) {
+            byteArrayOf(0) + modulusBytes
+        } else {
+            modulusBytes
+        }
+
+        val blob = stringBytes("ssh-rsa") + stringBytes("ssh-rsa") + intBytes(0) + intBytes(65537) + intBytes(paddedModulus.size) + paddedModulus
+        val b64 = Base64.getEncoder().encodeToString(blob)
         val sshKey = "ssh-rsa $b64 scrcpy-viewer@android"
         val payload = sshKey.toByteArray(StandardCharsets.US_ASCII)
         sendMessage(A_AUTH, ADB_AUTH_RSAPUBLICKEY, 0, payload)
@@ -287,6 +317,22 @@ class AdbConnection(
             Logger.e("AdbConnection", "Shell read error", e)
         }
         return output.toString()
+    }
+
+    /**
+     * Open a shell service and start a long-running process (e.g. scrcpy-server)
+     * without waiting for the process to exit. The ADB shell session is kept open.
+     */
+    fun startShellProcess(command: String): Boolean {
+        return try {
+            val localId = openService("shell:") ?: return false
+            val data = (command + "\n").toByteArray(Charsets.UTF_8)
+            sendMessage(A_WRTE, localId, 0, data)
+            true
+        } catch (e: Exception) {
+            Logger.e("AdbConnection", "Start shell process failed: $command", e)
+            false
+        }
     }
 
     /**

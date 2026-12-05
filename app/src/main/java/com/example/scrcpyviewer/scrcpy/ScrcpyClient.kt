@@ -249,7 +249,7 @@ class ScrcpyClient(
     }
 
     fun sendTouch(action: Int, x: Float, y: Float, pressure: Float = 1f, pointerId: Int = 0): Boolean {
-        val buf = ByteBuffer.allocate(20).order(ByteOrder.LITTLE_ENDIAN).apply {
+        val buf = ByteBuffer.allocate(24).order(ByteOrder.LITTLE_ENDIAN).apply {
             putInt(0x01) // inject_touch
             putInt(action)
             putInt(pointerId)
