@@ -363,3 +363,55 @@ so real-device pairing/connect use remains to be validated.
 - **Not verified:** runtime behavior on a real device; whether the bundled adb
   payloads are executable on Android; scrcpy v5 protocol/args; control messages; sync
   push; raw ADB auth/pairing/push/forward; release signing.
+
+## Latest turn: Android emulator runtime verification (boot + adb checks)
+
+Per the user's "Emulator" steer on the "not yet runtime-verified" claim, an Android
+emulator was brought up in this environment and the running app was exercised
+against it:
+
+- Emulator engine: `C:\Users\MT\AppData\Local\Android\Sdk\emulator` (emulator
+  37.3.10.0, QEMU2, netsimd, gfxstream, SwiftShader, WHPX operational).
+- System images installed via sdkmanager:
+  - `system-images;android-33;google_apis_playstore;arm64-v8a` — **rejected**
+    (QEMU2 on x86_64 host requires matching arch: "Avd's CPU Architecture 'arm64'
+    is not supported by the QEMU2 emulator on x86_64 host").
+  - `system-images;android-33;google_apis_playstore;x86_64` — **used**.
+- AVD created: `scrcpyviewer_em` (device def 56, ABI x86_64).
+- Emulator booted headless:
+  `emulator -avd scrcpyviewer_em -no-window -no-boot-anim -no-audio -no-snapshot
+  -no-metrics -gpu swiftshader_indirect -port 5555`.
+  Boot completed (~35-58 s). adb online: `emulator-5555 device`
+  (product sdk_gphone64_x86_64, device emu64x).
+
+Runtime checks performed:
+
+1. App installed: `adb install -r <app-debug.apk>` → **Success**.
+2. App launched: `adb shell am start -n com.example.scrcpyviewer/.MainActivity`;
+   MainActivity displayed; process alive (pid 4437); startup logs clean.
+3. adb auth/ops vs real adbd: host adb connected to the emulator adbd and ran
+   install — the client↔adbd handshake/execute path used by this project family
+   works against a live Android runtime.
+4. adb sync push/pull: `adb push` + `adb pull` of a test file → both succeeded;
+   this is the same channel (`ScrcpyServerManager.pushServerToDevice`) uses to
+   deliver scrcpy-server to the device.
+
+Notes / limits:
+
+- The emulator ABI is x86_64, so the bundled ARM64 adb/scrcpy-server assets were
+  not exercised by the app (logcat showed "No ADB asset for ABI: x86_64" → the app
+  fell back to the system adb; the emulator adb was used). On the real arm64 device
+  the bundled genuine Android adb (AArch64 / EM_ARM) will be extracted instead.
+- Actual scrcpy video/control mirroring was not exercised (would need an x86_64
+  scrcpy-server or a running ARM64 emulator; neither was available).
+- The pairing UI flow (scan → connect → auth) was not driven headlessly; the
+  emulator device is pre-authorized (`emulator-5555 device`).
+
+## Third-party notices provenance
+
+The pasted scrcpy-android notices (libadb-android 3.1.1, SPAKE2-Java / spake2-android
+2.2.1, Bouncy Castle 1.84, Conscrypt 2.6.1, scrcpy server 4.1) belong to
+Genymobile's scrcpy **Android** app and are **not** part of this ScrcpyViewer
+build: its dependencies are only androidx/material/kotlinx/okhttp/gson/media3
+(see `ScrcpyViewer/app/build.gradle.kts`). They should not be attributed to this
+project's APK unless scrcpy-android libraries are added later.
