@@ -3,16 +3,19 @@ package com.example.scrcpyviewer.scrcpy
 import android.content.Context
 import android.content.res.AssetManager
 import com.example.scrcpyviewer.adb.AdbConnection
+import com.example.scrcpyviewer.adb.AdbStream
 import com.example.scrcpyviewer.model.ScrcpyConfig
 import com.example.scrcpyviewer.util.Logger
 import java.io.File
 import java.io.FileOutputStream
 import java.io.IOException
-import kotlinx.coroutines.delay
 
 /**
  * Manages the scrcpy-server binary on the target device using the integrated
  * ADB client (AdbConnection) - no external adb binary required.
+ *
+ * The bundled server is scrcpy v5.0.1, whose command line uses
+ * `key=value` options (not the old `--flag` style).
  */
 class ScrcpyServerManager(private val context: Context) {
 
@@ -21,12 +24,20 @@ class ScrcpyServerManager(private val context: Context) {
         const val SERVER_NAME = "scrcpy-server"
         const val ASSET_NAME = "scrcpy-server"
         const val DEVICE_PATH = "/data/local/tmp/scrcpy-server"
+        const val LOG_PATH = "/data/local/tmp/scrcpy-server.log"
         const val MAIN_CLASS = "com.genymobile.scrcpy.Server"
+
+        /** Abstract socket name used by scrcpy-server when no scid is given. */
+        const val SOCKET_NAME = "scrcpy"
     }
 
     private val assetManager: AssetManager = context.assets
 
+    /** Kept open while the server runs: closing it terminates the shell process. */
+    private var serverStream: AdbStream? = null
+
     val deviceServerPath: String = DEVICE_PATH
+    val deviceSocketService: String = "localabstract:$SOCKET_NAME"
 
     fun hasServerInAssets(): Boolean {
         return try {
@@ -51,79 +62,113 @@ class ScrcpyServerManager(private val context: Context) {
     }
 
     /** Push scrcpy-server to the target device via the integrated ADB sync service. */
-    suspend fun pushServerToDevice(adb: AdbConnection): Boolean {
+    fun pushServerToDevice(adb: AdbConnection): Boolean {
         val serverFile = extractServerToCache() ?: run {
             Logger.e("ScrcpyServerManager", "scrcpy-server not found in assets; add app/src/main/assets/scrcpy-server")
             return false
         }
-        return try {
-            if (adb.pushFile(serverFile, DEVICE_PATH, 493)) {
-                Logger.i("ScrcpyServerManager", "Server pushed to device at $DEVICE_PATH")
-                true
-            } else {
-                Logger.e("ScrcpyServerManager", "Push failed")
-                false
-            }
-        } catch (e: Exception) {
-            Logger.e("ScrcpyServerManager", "Push server failed", e)
-            false
+        val ok = adb.pushFile(serverFile, DEVICE_PATH, 493)
+        if (ok) {
+            Logger.i("ScrcpyServerManager", "Server pushed to device at $DEVICE_PATH")
+        } else {
+            Logger.e("ScrcpyServerManager", "Push failed")
         }
+        return ok
     }
 
-    suspend fun startServer(
+    /** scrcpy v5 `max_size` is a single maximum dimension, not WxH. */
+    private fun maxSizeForPreset(preset: String): Int = when (preset.lowercase()) {
+        "1080p" -> 1920
+        "720p" -> 1280
+        "480p" -> 854
+        else -> 0
+    }
+
+    /**
+     * Start scrcpy-server on the device.
+     *
+     * The server listens on the abstract socket `scrcpy` (tunnel_forward) and
+     * must be reached through the ADB `localabstract:` service.
+     */
+    fun startServer(
         adb: AdbConnection,
         config: ScrcpyConfig,
-        videoPort: Int,
-        controlPort: Int,
         resolutionPreset: String = "original",
         fps: Int = 60
     ): Boolean {
         val args = mutableListOf<String>()
-        if (config.bitrate > 0) { args.add("-b"); args.add(config.bitrate.toString()) }
-        args.add("--max-fps")
-        args.add(fps.toString())
+        args.add(SERVER_VERSION)
+        args.add("video=true")
+        args.add("audio=false")
+        args.add("control=${config.control}")
+        args.add("tunnel_forward=true")
+        args.add("send_device_meta=true")
+        args.add("send_stream_meta=true")
+        args.add("send_frame_meta=true")
+        args.add("send_dummy_byte=true")
+        args.add("cleanup=${config.cleanup}")
+        args.add("max_fps=$fps")
+        args.add("video_bit_rate=${config.bitrate}")
+        val maxSize = maxSizeForPreset(resolutionPreset)
+        if (maxSize > 0) args.add("max_size=$maxSize")
+        args.add("log_level=info")
 
-        val (w, h) = when (resolutionPreset.lowercase()) {
-            "1080p" -> 1920 to 1080
-            "720p" -> 1280 to 720
-            "480p" -> 854 to 480
-            else -> 0 to 0
-        }
-        if (w > 0 && h > 0) {
-            args.add("--max-size")
-            args.add("${w}x${h}")
-        }
+        val cmd = "CLASSPATH=$DEVICE_PATH app_process / $MAIN_CLASS ${args.joinToString(" ")} " +
+            "> $LOG_PATH 2>&1"
 
-        args.add("--video-socket=tcp:$videoPort")
-        args.add("--control-socket=tcp:$controlPort")
-
-        val cmd = "CLASSPATH=$DEVICE_PATH app_process / $MAIN_CLASS ${args.joinToString(" ")} >/dev/null 2>&1"
-
-        if (!adb.startShellProcess(cmd)) {
+        val stream = adb.startShellProcess(cmd)
+        if (stream == null) {
             Logger.e("ScrcpyServerManager", "Failed to start scrcpy server via adb shell")
             return false
         }
-
-        // scrcpy-server runs in foreground; give it time to bind the TCP ports
-        delay(3000)
+        serverStream = stream
+        Logger.i("ScrcpyServerManager", "scrcpy server started: ${args.joinToString(" ")}")
         return true
     }
 
-    suspend fun killServer(adb: AdbConnection): Boolean {
-        return try {
-            adb.shell("pkill -f $MAIN_CLASS")
-            true
+    /**
+     * Open a connection to the server's abstract socket, retrying until the
+     * server has created it. Each call returns a fresh ADB stream; scrcpy
+     * expects video first, then control.
+     */
+    fun openServerSocket(adb: AdbConnection, attempts: Int = 40, delayMs: Long = 250): AdbStream? {
+        repeat(attempts) {
+            val stream = adb.openStream(deviceSocketService)
+            if (stream != null) return stream
+            try {
+                Thread.sleep(delayMs)
+            } catch (e: InterruptedException) {
+                Thread.currentThread().interrupt()
+                return null
+            }
+        }
+        Logger.e("ScrcpyServerManager", "Could not connect to $deviceSocketService")
+        return null
+    }
+
+    /** Read the server log for diagnostics (best effort). */
+    fun readServerLog(adb: AdbConnection): String? = adb.shell("cat $LOG_PATH")
+
+    fun stopServer(adb: AdbConnection) {
+        try {
+            serverStream?.close()
         } catch (e: Exception) {
-            false
+            // ignore
+        }
+        serverStream = null
+        try {
+            adb.shell("pkill -f $MAIN_CLASS")
+        } catch (e: Exception) {
+            // ignore
         }
     }
 
-    suspend fun cleanup(adb: AdbConnection): Boolean {
-        return try {
-            adb.shell("rm -f $DEVICE_PATH")
-            true
+    fun cleanup(adb: AdbConnection) {
+        stopServer(adb)
+        try {
+            adb.shell("rm -f $DEVICE_PATH $LOG_PATH")
         } catch (e: Exception) {
-            false
+            // ignore
         }
     }
 }

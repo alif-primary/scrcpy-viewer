@@ -34,4 +34,10 @@
     <string name="control_enabled">Control Device</string>
     <string name="audio_forwarding">Audio Forwarding</string>
     <string name="crop_to_fit">Crop to Fit</string>
+    <string name="res_original">Original</string>
+    <string name="res_1080p">1080p (Full HD)</string>
+    <string name="res_720p">720p (HD)</string>
+    <string name="res_480p">480p (SD)</string>
+    <string name="fps_30">30 fps</string>
+    <string name="fps_60">60 fps</string>
 </resources>

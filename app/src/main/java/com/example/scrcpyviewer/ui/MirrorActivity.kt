@@ -37,6 +37,8 @@ class MirrorActivity : AppCompatActivity() {
     private var videoHeight = 0
     private var resolutionPreset = "original"
     private var fps = 60
+    private var videoAdb: AdbConnection? = null
+    private var controlAdb: AdbConnection? = null
 
     private lateinit var gestureDetector: GestureDetector
     private lateinit var scaleGestureDetector: ScaleGestureDetector
@@ -47,6 +49,9 @@ class MirrorActivity : AppCompatActivity() {
         setContentView(binding.root)
 
         device = intent.getParcelableExtra("device")
+        resolutionPreset = intent.getStringExtra("resolutionPreset") ?: "original"
+        fps = intent.getIntExtra("fps", 60)
+        config = ScrcpyConfig(maxFps = fps)
         serverManager = ScrcpyServerManager(this)
         scrcpyClient = ScrcpyClient(config, stats)
 
@@ -100,7 +105,8 @@ class MirrorActivity : AppCompatActivity() {
 
         lifecycleScope.launch(Dispatchers.IO) {
             try {
-                // Use the class-level adb (created in onCreate with Context for key storage)
+                // 1. Push + start the server over one ADB transport (kept open:
+                //    closing it terminates the server shell process).
                 val result = adb.connect()
                 when (result) {
                     AdbConnection.ConnectResult.OK -> { /* proceed */ }
@@ -112,14 +118,32 @@ class MirrorActivity : AppCompatActivity() {
                     }
                 }
 
-                if (!serverManager.pushServerToDevice(adb)) throw Exception("Failed to push scrcpy server")
-
-                val videoPort = 12345
-                val controlPort = 12346
-                if (!serverManager.startServer(adb, config, videoPort, controlPort, resolutionPreset, fps)) {
+                if (!serverManager.pushServerToDevice(adb)) {
+                    throw Exception("Failed to push scrcpy server (is /data/local/tmp writable?)")
+                }
+                if (!serverManager.startServer(adb, config, resolutionPreset, fps)) {
                     throw Exception("Failed to start scrcpy server")
                 }
 
+                // 2. scrcpy v5 listens on the abstract socket `scrcpy`; the first
+                //    connection is video, the second is control.
+                val videoConnection = AdbConnection(device.ip, device.port, context = this@MirrorActivity)
+                if (videoConnection.connect() != AdbConnection.ConnectResult.OK) {
+                    throw Exception("Video ADB connection failed")
+                }
+                videoAdb = videoConnection
+                val videoStream = serverManager.openServerSocket(videoConnection)
+                    ?: throw Exception("scrcpy video socket not available")
+
+                val controlConnection = AdbConnection(device.ip, device.port, context = this@MirrorActivity)
+                if (controlConnection.connect() != AdbConnection.ConnectResult.OK) {
+                    throw Exception("Control ADB connection failed")
+                }
+                controlAdb = controlConnection
+                val controlStream = serverManager.openServerSocket(controlConnection)
+                    ?: throw Exception("scrcpy control socket not available")
+
+                // 3. Decode the H.264 stream and forward input.
                 scrcpyClient.setCallbacks(
                     onVideoSizeChanged = { width, height ->
                         runOnUiThread { videoWidth = width; videoHeight = height; updateMirrorInfo() }
@@ -131,9 +155,8 @@ class MirrorActivity : AppCompatActivity() {
                     onConnected = { runOnUiThread { updateMirrorInfo() } }
                 )
 
-                if (!scrcpyClient.connectVideo(device.ip, videoPort)) throw Exception("Failed to connect scrcpy video")
-                if (!scrcpyClient.connectControl(device.ip, controlPort)) throw Exception("Failed to connect scrcpy control")
-
+                scrcpyClient.setVideoStream(videoStream.inputStream)
+                scrcpyClient.setControlStream(controlStream.outputStream)
                 scrcpyClient.setSurface(binding.surfaceView.holder.surface)
                 scrcpyClient.startDecoding()
 
@@ -141,8 +164,18 @@ class MirrorActivity : AppCompatActivity() {
 
             } catch (e: Exception) {
                 Logger.e("MirrorActivity", "Mirroring failed", e)
+                val log = try {
+                    device?.let { serverManager.readServerLog(adb) }
+                } catch (ignored: Exception) {
+                    null
+                }
                 runOnUiThread {
-                    Toast.makeText(this@MirrorActivity, "Failed to start mirroring: ${e.message}", Toast.LENGTH_LONG).show()
+                    val detail = log?.takeIf { it.isNotBlank() }?.let { "\n\nServer log:\n${it.takeLast(400)}" } ?: ""
+                    Toast.makeText(
+                        this@MirrorActivity,
+                        "Failed to start mirroring: ${e.message}$detail",
+                        Toast.LENGTH_LONG
+                    ).show()
                     stopMirroring()
                 }
             }
@@ -154,11 +187,14 @@ class MirrorActivity : AppCompatActivity() {
         isMirroring = false
         scrcpyClient.stop()
 
-        val deviceIp = device?.ip
         lifecycleScope.launch(Dispatchers.IO) {
             try {
-                // integrated adb cleanup (best effort)
-                // adb.disconnect is not on AdbConnection; skip
+                videoAdb?.disconnect()
+                controlAdb?.disconnect()
+                videoAdb = null
+                controlAdb = null
+                serverManager.stopServer(adb)
+                adb.disconnect()
             } catch (e: Exception) {
                 Logger.e("MirrorActivity", "Cleanup failed", e)
             }
@@ -176,9 +212,9 @@ class MirrorActivity : AppCompatActivity() {
     }
 
     private fun rotateScreen() {
-        val rotation = (binding.surfaceView.rotation + 90) % 360
-        binding.surfaceView.rotation = rotation.toFloat()
-        Toast.makeText(this, "Rotation: $rotation°", Toast.LENGTH_SHORT).show()
+        // Ask the device to rotate (scrcpy control message), instead of rotating
+        // only the local SurfaceView.
+        scrcpyClient.sendRotateDevice()
     }
 
     private fun toggleControlsVisibility() {
@@ -261,7 +297,7 @@ class MirrorActivity : AppCompatActivity() {
     @Deprecated("Deprecated in Java")
     override fun onBackPressed() {
         if (controlEnabled && isMirroring) {
-            scrcpyClient.sendBackOrHome(true)
+            scrcpyClient.sendBackOrScreenOn(0)
         } else {
             stopMirroring()
         }

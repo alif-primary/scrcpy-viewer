@@ -45,12 +45,12 @@
         </activity>
 
         <activity
-            android:name=".DeviceConnectionActivity"
+            android:name=".ui.DeviceConnectionActivity"
             android:exported="false"
             android:theme="@style/Theme.ScrcpyViewer.NoActionBar" />
 
         <activity
-            android:name=".MirrorActivity"
+            android:name=".ui.MirrorActivity"
             android:exported="false"
             android:theme="@style/Theme.ScrcpyViewer.Fullscreen"
             android:configChanges="orientation|screenSize|keyboardHidden|smallestScreenSize"

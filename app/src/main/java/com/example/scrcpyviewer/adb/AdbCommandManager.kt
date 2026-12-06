@@ -23,74 +23,59 @@ class AdbCommandManager(private val context: android.content.Context) {
 
     companion object {
         const val DEFAULT_ADB_PORT = 5555
+        /** Asset subdirectory name for architecture-specific ADB binaries. */
+        const val ADB_ASSET_DIR = "adb"
     }
 
     /**
-     * Initialize ADB - try to find ADB binary
+     * Initialize ADB - try to find or extract ADB binary.
+     * Should be called once in Application.onCreate().
      */
     suspend fun initialize(): Boolean = withContext(Dispatchers.IO) {
-        // Try bundled ADB first
-        val bundledPath = findBundledAdb()
-        if (bundledPath != null) {
-            adbBinaryPath = bundledPath
-            Logger.i("AdbCommandManager", "Using bundled ADB at $adbBinaryPath")
-            return@withContext true
-        }
-
-        // Try system ADB (Termux, Magisk, etc.)
-        if (isSystemAdbAvailable()) {
-            useSystemAdb = true
-            adbBinaryPath = "adb"
-            Logger.i("AdbCommandManager", "Using system ADB")
-            return@withContext true
-        }
-
-        Logger.w("AdbCommandManager", "No ADB binary found")
-        false
-    }
-
-    private fun findBundledAdb(): String? {
-        // Check if we have ADB in assets or extracted to files dir
-        val filesDir = context.filesDir
-        val candidates = listOf(
-            File(filesDir, "adb/adb"),
-            File(filesDir, "adb/bin/adb"),
-            File(context.cacheDir, "adb/adb")
-        )
-
-        for (candidate in candidates) {
-            if (candidate.exists() && candidate.canExecute()) {
-                return candidate.absolutePath
+        // First, try extracting from assets if not already extracted
+        if (adbBinaryPath == null) {
+            val extracted = extractBundledAdb()
+            if (extracted) {
+                Logger.i("AdbCommandManager", "Extracted bundled ADB")
             }
         }
-        return null
-    }
 
-    private fun isSystemAdbAvailable(): Boolean {
-        return try {
-            val process = Runtime.getRuntime().exec(arrayOf("which", "adb"))
-            val reader = BufferedReader(InputStreamReader(process.inputStream))
-            val result = reader.readLine()
-            process.waitFor()
-            result != null && result.isNotBlank()
-        } catch (e: Exception) {
-            false
+        // If still no binary, try system ADB
+        if (adbBinaryPath == null) {
+            if (isSystemAdbAvailable()) {
+                useSystemAdb = true
+                adbBinaryPath = "adb"
+                Logger.i("AdbCommandManager", "Using system ADB")
+                return@withContext true
+            }
+            Logger.w("AdbCommandManager", "No ADB binary found — pairing and remote commands will be disabled")
+            return@withContext false
         }
+
+        true
     }
 
     /**
-     * Extract bundled ADB binary from assets
+     * Extract bundled ADB binary from assets if it exists.
+     * Returns true if a binary was found and made executable.
      */
-    suspend fun extractBundledAdb(): Boolean = withContext(Dispatchers.IO) {
+    private suspend fun extractBundledAdb(): Boolean = withContext(Dispatchers.IO) {
         try {
             val assetManager = context.assets
             val targetDir = File(context.filesDir, "adb")
             targetDir.mkdirs()
 
-            // List of ADB files to extract (architecture-specific)
+            // Determine architecture; fallback to arm64-v8a
             val abi = android.os.Build.SUPPORTED_ABIS.firstOrNull() ?: "arm64-v8a"
-            val adbAssetPath = "adb/$abi/adb"
-            
+            val adbAssetPath = "$ADB_ASSET_DIR/$abi/adb"
+
+            // Check if the asset exists
+            val assetList = assetManager.list(ADB_ASSET_DIR)
+            if (assetList == null || !assetList.contains(abi)) {
+                Logger.w("AdbCommandManager", "No ADB asset for ABI: $abi")
+                return@withContext false
+            }
+
             val input = assetManager.open(adbAssetPath)
             val outputFile = File(targetDir, "adb")
             outputFile.outputStream().use { output ->
@@ -99,11 +84,26 @@ class AdbCommandManager(private val context: android.content.Context) {
             outputFile.setExecutable(true)
 
             adbBinaryPath = outputFile.absolutePath
-            Logger.i("AdbCommandManager", "Extracted ADB to $adbBinaryPath")
+            Logger.i("AdbCommandManager", "Extracted bundled ADB to $adbBinaryPath")
             true
         } catch (e: Exception) {
-            Logger.e("AdbCommandManager", "Failed to extract ADB", e)
+            Logger.e("AdbCommandManager", "Failed to extract bundled ADB", e)
             false
+        }
+    }
+
+    /**
+     * Check if system ADB is available (Termux, Magisk, etc.).
+     */
+    private fun isSystemAdbAvailable(): Boolean {
+        try {
+            val process = Runtime.getRuntime().exec(arrayOf("which", "adb"))
+            val reader = BufferedReader(InputStreamReader(process.inputStream))
+            val result = reader.readLine()
+            process.waitFor()
+            return result != null && result.isNotBlank()
+        } catch (e: Exception) {
+            return false
         }
     }
 
@@ -112,7 +112,7 @@ class AdbCommandManager(private val context: android.content.Context) {
      */
     suspend fun executeCommand(vararg args: String): AdbCommandResult = withContext(Dispatchers.IO) {
         val adbPath = adbBinaryPath ?: return@withContext AdbCommandResult(false, "", "ADB not initialized")
-        
+
         val command = buildList { add(adbPath); args.forEach { add(it) } }
         Logger.d("AdbCommandManager", "Executing: ${command.joinToString(" ")}")
 

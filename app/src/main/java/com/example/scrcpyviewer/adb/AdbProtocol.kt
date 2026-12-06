@@ -2,14 +2,12 @@ package com.example.scrcpyviewer.adb
 
 import android.content.Context
 import com.example.scrcpyviewer.util.Logger
-import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.io.IOException
 import java.io.InputStream
 import java.io.OutputStream
-import java.math.BigInteger
 import java.net.InetSocketAddress
 import java.net.Socket
 import java.nio.ByteBuffer
@@ -18,13 +16,10 @@ import java.nio.charset.StandardCharsets
 import java.security.KeyFactory
 import java.security.KeyPair
 import java.security.KeyPairGenerator
-import java.security.PrivateKey
-import java.security.PublicKey
 import java.security.Signature
 import java.security.interfaces.RSAPublicKey
 import java.security.spec.PKCS8EncodedKeySpec
 import java.security.spec.X509EncodedKeySpec
-import java.util.Base64
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
 
@@ -61,7 +56,7 @@ class AdbConnection(
     /** Lazily generated/loaded RSA key pair used for ADB host auth. */
     private val keyPair by lazy { generateOrLoadKeyPair() }
 
-    private companion object {
+    internal companion object {
         const val ADB_VERSION = 0x01000000
         const val MAX_PAYLOAD = 4096
 
@@ -80,6 +75,12 @@ class AdbConnection(
 
         /** Overall handshake deadline (user may need to tap "Allow" on device). */
         const val HANDSHAKE_TIMEOUT_MS = 60000
+
+        // ADB sync service message ids (little-endian ints).
+        const val SYNC_SEND = 0x53454e44   // 'SEND'
+        const val SYNC_DATA = 0x44415441   // 'DATA'
+        const val SYNC_DONE = 0x444f4e45   // 'DONE'
+        const val SYNC_OKAY = 0x4f4b4159   // 'OKAY'
     }
 
     data class AdbMessage(
@@ -118,6 +119,8 @@ class AdbConnection(
             // Handshake loop: CNXN / AUTH challenges / OKAY / CLSE
             val deadline = System.currentTimeMillis() + HANDSHAKE_TIMEOUT_MS
             var sentPublicKey = false
+            var tokenCount = 0
+            var sawClose = false
 
             while (System.currentTimeMillis() < deadline) {
                 val remaining = deadline - System.currentTimeMillis()
@@ -144,7 +147,24 @@ class AdbConnection(
                                 }
                             }
                             ADB_AUTH_TOKEN -> {
-                                sendSignature(msg.data)
+                                tokenCount++
+                                if (sentPublicKey) {
+                                    // Device is still waiting for the user to
+                                    // confirm the key; nothing more to send.
+                                    continue
+                                }
+                                if (tokenCount == 1) {
+                                    // Try the stored key first: this succeeds
+                                    // for already-authorized devices.
+                                    sendSignature(msg.data)
+                                } else {
+                                    // The signature was refused, so request
+                                    // authorization: adbd shows "Allow USB
+                                    // debugging?" and replies CNXN once the
+                                    // user accepts.
+                                    sendPublicKey()
+                                    sentPublicKey = true
+                                }
                             }
                         }
                     }
@@ -156,15 +176,24 @@ class AdbConnection(
                     }
                     A_CLSE -> {
                         Logger.w("AdbConnection", "Received CLSE during handshake")
+                        sawClose = true
                         result = ConnectResult.FAILED
                         break
                     }
                 }
             }
 
-            if (result == ConnectResult.TIMEOUT) {
-                Logger.w("AdbConnection", "Handshake loop ended without OKAY")
+            if (result == ConnectResult.FAILED && !sawClose) {
+                // Ran out of handshake time, typically while the user has not
+                // yet tapped "Allow" on the device prompt.
+                result = ConnectResult.TIMEOUT
+                Logger.w("AdbConnection", "Handshake timed out")
+            } else if (result == ConnectResult.OK) {
+                Logger.i("AdbConnection", "Authorized")
             }
+            // Once authenticated, streams may stay idle (e.g. video pause);
+            // blocking reads must not time out.
+            if (result == ConnectResult.OK) sock?.soTimeout = 0
             result
         } catch (e: IOException) {
             Logger.e("AdbConnection", "Socket connect failed", e)
@@ -201,52 +230,27 @@ class AdbConnection(
         writeFully(header)
     }
 
-    /** Send our RSA public key in OpenSSH format as AUTH RSAPUBLICKEY. */
+    /**
+     * Send our RSA public key as AUTH RSAPUBLICKEY.
+     *
+     * adbd decodes this with `android_pubkey_decode()`, which expects the
+     * fixed 524-byte Android key blob (see [AdbKeyEncoder]) and the comment
+     * after a space. The OpenSSH `ssh-rsa AAAA...` form is rejected.
+     */
     private fun sendPublicKey() {
-        val kp = keyPair
-        val pubKey = kp.public as RSAPublicKey
-        val n = pubKey.modulus
-        val e = pubKey.publicExponent
-
-        fun intBytes(v: Int): ByteArray {
-            val out = ByteArray(4)
-            out[0] = ((v shr 24) and 0xFF).toByte()
-            out[1] = ((v shr 16) and 0xFF).toByte()
-            out[2] = ((v shr 8) and 0xFF).toByte()
-            out[3] = (v and 0xFF).toByte()
-            return out
-        }
-
-        fun stringBytes(s: String): ByteArray {
-            val b = s.toByteArray(StandardCharsets.US_ASCII)
-            val lenBytes = ByteArray(4)
-            lenBytes[0] = ((b.size shr 24) and 0xFF).toByte()
-            lenBytes[1] = ((b.size shr 16) and 0xFF).toByte()
-            lenBytes[2] = ((b.size shr 8) and 0xFF).toByte()
-            lenBytes[3] = (b.size and 0xFF).toByte()
-            return lenBytes + b
-        }
-
-        val modulusBytes = n.toByteArray()
-        val paddedModulus = if (modulusBytes.isNotEmpty() && (modulusBytes[0].toInt() and 0x80) != 0) {
-            byteArrayOf(0) + modulusBytes
-        } else {
-            modulusBytes
-        }
-
-        val blob = stringBytes("ssh-rsa") + stringBytes("ssh-rsa") + intBytes(0) + intBytes(65537) + intBytes(paddedModulus.size) + paddedModulus
-        val b64 = Base64.getEncoder().encodeToString(blob)
-        val sshKey = "ssh-rsa $b64 scrcpy-viewer@android"
-        val payload = sshKey.toByteArray(StandardCharsets.US_ASCII)
+        val pubKey = keyPair.public as RSAPublicKey
+        val payload = AdbKeyEncoder
+            .androidPubkeyString(pubKey, "scrcpy-viewer@android")
+            .toByteArray(StandardCharsets.US_ASCII)
         sendMessage(A_AUTH, ADB_AUTH_RSAPUBLICKEY, 0, payload)
-        Logger.i("AdbConnection", "Sent RSAPUBLICKEY")
+        Logger.i("AdbConnection", "Sent RSAPUBLICKEY (${payload.size} bytes)")
     }
 
-    /** Sign the auth token and send as AUTH SIGNATURE. */
+    /** Sign the auth token and send as AUTH SIGNATURE. adbd verifies with SHA-1. */
     private fun sendSignature(token: ByteArray) {
         try {
             val kp = keyPair
-            val sig = Signature.getInstance("SHA256withRSA")
+            val sig = Signature.getInstance("SHA1withRSA")
             sig.initSign(kp.private)
             sig.update(token)
             val signature = sig.sign()
@@ -257,125 +261,162 @@ class AdbConnection(
         }
     }
 
-    /** Open a service (e.g. "shell:cmd", "sync:", "shell:", "jsp:"). Returns local id or null. */
-    fun openService(service: String): Int? {
+    /** Monotonic local stream id for this transport. */
+    private var nextLocalId = 1
+
+    /**
+     * Open an ADB service and return a bidirectional stream.
+     *
+     * Examples: `localabstract:scrcpy`, `shell:pm list packages`, `sync:`.
+     * Returns null when adbd rejects the service or the transport dies.
+     */
+    fun openStream(service: String): AdbStream? {
+        val localId = nextLocalId++
+        val payload = service.toByteArray(StandardCharsets.US_ASCII)
+        val sock = socket.get()
         return try {
-            val payload = service.toByteArray(StandardCharsets.US_ASCII)
-            sendMessage(A_OPEN, 1, 0, payload)
-            val response = readMessage()
-            if (response?.command == A_OKAY) response.arg0 else null
+            // Opening a service is a request/response exchange; bound it so a
+            // dead adbd cannot hang the calling thread forever.
+            sock?.soTimeout = 15000
+            sendMessage(A_OPEN, localId, 0, payload)
+            var opened: AdbStream? = null
+            while (opened == null) {
+                val response = readMessage() ?: break
+                // Responses carry our local id in arg1; skip traffic for
+                // earlier (closed) streams on this transport.
+                if (response.arg1 != localId) continue
+                when (response.command) {
+                    A_OKAY -> opened = AdbStream(this, localId, response.arg0)
+                    A_CLSE -> break
+                    else -> { /* ignore unrelated packets while opening */ }
+                }
+            }
+            opened
         } catch (e: Exception) {
             Logger.e("AdbConnection", "Open service failed: $service", e)
             null
-        }
-    }
-
-    fun write(localId: Int, remoteId: Int, data: ByteArray): Boolean {
-        return try {
-            sendMessage(A_WRTE, localId, remoteId, data)
-            val response = readMessage()
-            response?.command == A_OKAY
-        } catch (e: Exception) {
-            Logger.e("AdbConnection", "Write failed", e)
-            false
-        }
-    }
-
-    fun read(): AdbMessage? = readMessage()
-
-    fun close(localId: Int, remoteId: Int): Boolean {
-        return try {
-            sendMessage(A_CLSE, localId, remoteId, byteArrayOf())
-            val response = readMessage()
-            response?.command == A_OKAY
-        } catch (e: Exception) {
-            Logger.e("AdbConnection", "Close failed", e)
-            false
-        }
-    }
-
-    /** Execute a shell command, collecting output until stream closes. */
-    fun shell(command: String): String? {
-        val localId = openService("shell:$command") ?: return null
-
-        val output = StringBuilder()
-        try {
-            while (true) {
-                val msg = readMessage() ?: break
-                when (msg.command) {
-                    A_WRTE -> {
-                        output.append(String(msg.data, StandardCharsets.UTF_8))
-                        sendMessage(A_OKAY, msg.arg1, msg.arg0, byteArrayOf())
-                    }
-                    A_CLSE -> {
-                        sendMessage(A_CLSE, msg.arg1, msg.arg0, byteArrayOf())
-                        break
-                    }
-                }
+        } finally {
+            // Restore blocking mode for streams that stay idle.
+            try {
+                sock?.soTimeout = 0
+            } catch (ignored: Exception) {
             }
+        }
+    }
+
+    /** Execute a shell command, collecting output until the stream closes. */
+    fun shell(command: String): String? {
+        val stream = openStream("shell:$command") ?: return null
+        return try {
+            stream.inputStream.bufferedReader(StandardCharsets.UTF_8).readText()
         } catch (e: Exception) {
             Logger.e("AdbConnection", "Shell read error", e)
+            null
+        } finally {
+            stream.close()
         }
-        return output.toString()
     }
 
     /**
-     * Open a shell service and start a long-running process (e.g. scrcpy-server)
-     * without waiting for the process to exit. The ADB shell session is kept open.
+     * Start a command through the ADB shell and keep its stream open.
+     *
+     * The returned [AdbStream] must be kept alive for as long as the process
+     * (e.g. scrcpy-server) should run: closing it terminates the shell.
      */
-    fun startShellProcess(command: String): Boolean {
+    fun startShellProcess(command: String): AdbStream? {
         return try {
-            val localId = openService("shell:") ?: return false
-            val data = (command + "\n").toByteArray(Charsets.UTF_8)
-            sendMessage(A_WRTE, localId, 0, data)
-            true
+            openStream("shell:$command")
         } catch (e: Exception) {
             Logger.e("AdbConnection", "Start shell process failed: $command", e)
-            false
+            null
         }
     }
 
     /**
      * Push a local file to a remote path using the ADB sync service.
+     *
+     * Implements SEND/OKAY, DATA chunks, DONE(mtime), and the final OKAY,
+     * all carried over a single ADB stream.
      */
     fun pushFile(localFile: File, remotePath: String, mode: Int = 420): Boolean {
-        return try {
-            if (!connected.get()) return false
-            val localId = openService("sync:") ?: return false
+        val stream = openStream("sync:") ?: return false
+        val sock = socket.get()
+        try {
+            // Bound the final status read; a large push may take a while.
+            sock?.soTimeout = 120000
+            val out = stream.outputStream
+            val inp = stream.inputStream
 
-            val sendCmd = ("SEND\t$remotePath\t$mode\n").toByteArray(Charsets.UTF_8)
-            if (!write(localId, 0, sendCmd)) {
-                close(localId, 0)
-                return false
-            }
+            // Sync v1: "SEND" + length + "<path>,<mode>".
+            out.write(syncSendV1(remotePath, mode))
+            out.flush()
 
+            // adbd does not acknowledge SEND; it reads DATA chunks until DONE
+            // and only then replies OKAY (or FAIL).
             FileInputStream(localFile).use { input ->
                 val buf = ByteArray(64 * 1024)
                 var n: Int
                 while (input.read(buf).also { n = it } != -1) {
-                    if (!write(localId, 0, buf.copyOf(n))) {
-                        close(localId, 0)
-                        return false
-                    }
+                    val header = ByteArray(8)
+                    putIntLe(header, 0, SYNC_DATA)
+                    putIntLe(header, 4, n)
+                    out.write(header)
+                    out.write(buf, 0, n)
                 }
             }
 
-            if (!write(localId, 0, "DONE\n".toByteArray(Charsets.UTF_8))) {
-                close(localId, 0)
-                return false
-            }
-            close(localId, 0)
-            Logger.i("AdbConnection", "Push done: $remotePath")
-            true
+            // DONE carries the file modification time as its length field.
+            val done = ByteArray(8)
+            putIntLe(done, 0, SYNC_DONE)
+            putIntLe(done, 4, (localFile.lastModified() / 1000L).toInt())
+            out.write(done)
+            out.flush()
+
+            val ok = readSyncOkay(inp)
+            Logger.i("AdbConnection", "Push $remotePath: ${if (ok) "done" else "failed"}")
+            return ok
         } catch (e: Exception) {
             Logger.e("AdbConnection", "Push failed", e)
-            false
+            return false
+        } finally {
+            try {
+                sock?.soTimeout = 0
+            } catch (ignored: Exception) {
+            }
+            stream.close()
         }
+    }
+
+    private fun syncSendV1(path: String, mode: Int): ByteArray {
+        // adb's client builds "<path>,<mode>" with %d (decimal); adbd parses it
+        // with strtoul(..., base 0), so octal digits here would set wrong bits.
+        val spec = "$path,$mode".toByteArray(StandardCharsets.UTF_8)
+        val payload = ByteArray(8 + spec.size)
+        putIntLe(payload, 0, SYNC_SEND)
+        putIntLe(payload, 4, spec.size)
+        System.arraycopy(spec, 0, payload, 8, spec.size)
+        return payload
+    }
+
+    /** Read an 8-byte sync response; returns true for OKAY. */
+    private fun readSyncOkay(input: InputStream): Boolean {
+        val response = ByteArray(8)
+        readFully(input, response)
+        val id = ByteBuffer.wrap(response, 0, 4).order(ByteOrder.LITTLE_ENDIAN).int
+        return id == SYNC_OKAY
+    }
+
+    private fun putIntLe(target: ByteArray, offset: Int, value: Int) {
+        target[offset] = (value and 0xFF).toByte()
+        target[offset + 1] = ((value ushr 8) and 0xFF).toByte()
+        target[offset + 2] = ((value ushr 16) and 0xFF).toByte()
+        target[offset + 3] = ((value ushr 24) and 0xFF).toByte()
     }
 
     // ---- low-level ----
 
-    private fun sendMessage(command: Int, arg0: Int, arg1: Int, data: ByteArray) {
+    @Synchronized
+    internal fun sendMessage(command: Int, arg0: Int, arg1: Int, data: ByteArray) {
         val checksum = calculateChecksum(data)
         val magic = command xor 0xFFFFFFFF.toInt()
 
@@ -392,7 +433,7 @@ class AdbConnection(
         if (data.isNotEmpty()) writeFully(data)
     }
 
-    private fun readMessage(): AdbMessage? {
+    internal fun readMessage(): AdbMessage? {
         val `in` = inputStream.get() ?: return null
 
         val header = ByteArray(HEADER_SIZE)

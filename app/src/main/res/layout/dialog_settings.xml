@@ -1,0 +1,86 @@
+<?xml version="1.0" encoding="utf-8"?>
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent"
+    android:layout_height="wrap_content"
+    android:orientation="vertical"
+    android:paddingStart="24dp"
+    android:paddingEnd="24dp"
+    android:paddingTop="8dp"
+    android:paddingBottom="8dp">
+
+    <TextView
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:text="@string/settings"
+        android:textAppearance="?attr/textAppearanceTitleMedium"
+        android:textColor="?attr/colorPrimary"
+        android:layout_marginBottom="16dp" />
+
+    <TextView
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:text="@string/resolution"
+        android:textAppearance="?attr/textAppearanceBodyMedium"
+        android:layout_marginBottom="8dp" />
+
+    <RadioGroup
+        android:id="@+id/rgResolution"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:orientation="vertical">
+
+        <RadioButton
+            android:id="@+id/rgResOriginal"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:checked="true"
+            android:text="@string/res_original" />
+
+        <RadioButton
+            android:id="@+id/rgRes1080p"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:text="@string/res_1080p" />
+
+        <RadioButton
+            android:id="@+id/rgRes720p"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:text="@string/res_720p" />
+
+        <RadioButton
+            android:id="@+id/rgRes480p"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:text="@string/res_480p" />
+    </RadioGroup>
+
+    <TextView
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:text="@string/max_fps"
+        android:textAppearance="?attr/textAppearanceBodyMedium"
+        android:layout_marginTop="16dp"
+        android:layout_marginBottom="8dp" />
+
+    <RadioGroup
+        android:id="@+id/rgFps"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:orientation="vertical">
+
+        <RadioButton
+            android:id="@+id/rgFps30"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:checked="true"
+            android:text="@string/fps_30" />
+
+        <RadioButton
+            android:id="@+id/rgFps60"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:text="@string/fps_60" />
+    </RadioGroup>
+
+</LinearLayout>

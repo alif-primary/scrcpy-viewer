@@ -1,4 +1,4 @@
-# Review of ScrcpyViewer
+﻿# Review of ScrcpyViewer
 
 This document is an honest review of what was built, what was **verified**, and
 what was **not** verified in this environment.
@@ -91,20 +91,20 @@ found and fixed:
 - Missing `java.nio.ByteBuffer`/`ByteOrder` imports in server push code.
 - Missing `kotlinx.coroutines.launch`/`Job`/`CoroutineScope` imports.
 - `suspend` calls (`killServer`, `cleanup`, `disconnect`) invoked from
-  non-suspend `stopMirroring()` → wrapped in `lifecycleScope.launch(Dispatchers.IO)`.
+  non-suspend `stopMirroring()` â†’ wrapped in `lifecycleScope.launch(Dispatchers.IO)`.
 - `AdbTerminalActivity` missing `R` + `java.io.File` imports; `editable.text`
-  nullable `.clear()`; `ClipboardManager.primaryClip =` → `setPrimaryClip`.
-- `PairedDeviceAdapter(...) { } onRemove: { }` invalid syntax → named args.
+  nullable `.clear()`; `ClipboardManager.primaryClip =` â†’ `setPrimaryClip`.
+- `PairedDeviceAdapter(...) { } onRemove: { }` invalid syntax â†’ named args.
 - `MirrorActivity` referenced non-existent `btnStartMirror`/`btnStopMirror`/
   `tvMirrorStatus` + data-binding `ActivityMirrorBinding` not imported; rewritten
-  to match `activity_mirror.xml`. `onDoubleTap(MotionEvent?)` → `MotionEvent`.
-- `ScrcpyApplication.getContext()` returned nonsense → store app `Context`.
+  to match `activity_mirror.xml`. `onDoubleTap(MotionEvent?)` â†’ `MotionEvent`.
+- `ScrcpyApplication.getContext()` returned nonsense â†’ store app `Context`.
 - `ScrcpyClient` `codec.start()` before `configure()`, async `MediaCodec.Callback`
   reading the socket, started-but-unconfigured decoder; rewritten with a
   synchronous `MediaCodec` reader thread. Unused imports removed.
-- `AdbProtocol`: `StandardCharsets.ASCII` → `US_ASCII`; `emptyArray()` →
-  `byteArrayOf()`; `0xFFFFFFFF` Int underflow; `printStackTrace(FileWriter)` →
-  string; **nested `withContext` on a single-thread executor (deadlock)** →
+- `AdbProtocol`: `StandardCharsets.ASCII` â†’ `US_ASCII`; `emptyArray()` â†’
+  `byteArrayOf()`; `0xFFFFFFFF` Int underflow; `printStackTrace(FileWriter)` â†’
+  string; **nested `withContext` on a single-thread executor (deadlock)** â†’
   removed; custom `CoroutineDispatcher` shadowing removed.
 - `AdbCommandManager` `uninstall` passed empty-string arg; `logcatStream`
   returned `Future` as `Job` and used `asExecutor` on `Dispatchers`; rewritten
@@ -113,7 +113,7 @@ found and fixed:
 - `NEARBY_WIFI_DEVICES` duplicate `<uses-permission>` merge conflict.
 - Invalid `android:clipPath` in vector launcher icons.
 - `android.useAndroidX`/`android.enableJetifier` + `pluginManagement` + JDK
-  wiring (`JAVA_HOME` → JBR 21) + `local.properties`.
+  wiring (`JAVA_HOME` â†’ JBR 21) + `local.properties`.
 - `kotlin-android` plugin id removed; `id("kotlin-android")` redundant.
 - scrcpy-server name/version corrected to `scrcpy-server`, `SERVER_VERSION
   5.0.1`, bundled real JAR, version passed as first `app_process` arg.
@@ -150,13 +150,15 @@ See **"Honest scope"** below.
 ## Requirements / caveats
 
 - API 29+ (Android 10). WiFi debugging on target; Android 11+ for wireless
-  pairing. Same network. Developer options → Wireless debugging.
+  pairing. Same network. Developer options â†’ Wireless debugging.
 - Bundled **scrcpy-server v5.0.1**, but scpcy protocol args/socket wiring are
   untested; match server version to `SERVER_VERSION`.
 - **ADB binary on device is required** for the current `AdbCommandManager` path.
-  Provide Android-arch `adb` in `app/src/main/assets/adb/<abi>/adb`, or install
-  via Termux. Raw `AdbConnection` cannot replace host `adb` for forward/pair/
-  sync as-is.
+  Genuine Android-arch `adb` binaries are now bundled at
+  `app/src/main/assets/adb/arm64-v8a/adb` and
+  `app/src/main/assets/adb/armeabi-v7a/adb` (AArch64 / EM_ARM ELF payloads from
+  the Termux `android-tools` package). Raw `AdbConnection` cannot replace host
+  `adb` for forward/pair/sync as-is.
 - Not claimed: compilation **without** the Android SDK + JDK17+ (verified here
   with SDK + JBR21); runtime mirroring on a real device; scrcpy v5 correctness.
 
@@ -199,24 +201,24 @@ After the user said "Doesn't work and search for new device doesn't work either"
 the following real bugs were found by re-reading the code and fixed (build re-run:
 `BUILD SUCCESSFUL`):
 
-1. **`AdbProtocol.sendConnect()` — CNXN header was assembled incorrectly** (critical).
+1. **`AdbProtocol.sendConnect()` â€” CNXN header was assembled incorrectly** (critical).
    The header fields were written in the wrong slots: `dataLength` was written as `0`
    and the checksum as the payload size, so the peer could never parse a valid
    CNXN packet. Fixed to: command / arg0(version) / arg1(maxPayload) / dataLength /
    checksum / magic / data.
-2. **`AdbProtocol.sendPublicKey()` — RSA key sent as X.509 DER** instead of the
+2. **`AdbProtocol.sendPublicKey()` â€” RSA key sent as X.509 DER** instead of the
    OpenSSH wire format required by `AUTH RSAPUBLICKEY` (blob = string("ssh-rsa") +
    string("ssh-rsa") + uint32(0) + uint32(e) + mpint(modulus)). Fixed.
-3. **`ScrcpyClient.sendTouch()` — buffer overflow** (critical): allocated 20 bytes
+3. **`ScrcpyClient.sendTouch()` â€” buffer overflow** (critical): allocated 20 bytes
    but inject_touch payload is 24 bytes (type/action/pointerId + x/y/pressure floats).
    First touch would crash.
-4. **`ScrcpyServerManager.startServer()` — broken launch command**: used `&`
-   backgrounding (shell exits immediately → sync/start never completes) and read
+4. **`ScrcpyServerManager.startServer()` â€” broken launch command**: used `&`
+   backgrounding (shell exits immediately â†’ sync/start never completes) and read
    the (never-returning) foreground shell stream. Now uses new
    `AdbConnection.startShellProcess()` (open shell service + WRTE start command,
    keep session open) and passes `--max-size` as `WxH`.
 
-5. **`MainActivity.scanNetwork()` — hardcoded TODO**: the scan button always
+5. **`MainActivity.scanNetwork()` â€” hardcoded TODO**: the scan button always
    simulated "no devices found". Replaced with a real subnet scan: get the
    WiFi interface IP via `WifiManager`, probe 1..254 on port 5555 with TCP sockets,
    report the first live ADB endpoint.
@@ -226,4 +228,138 @@ the following real bugs were found by re-reading the code and fixed (build re-ru
    (not `android.net`); `NsdManager.NsdServiceType` is unavailable in this SDK
    build, so the scan was reimplemented without NsdManager.
 
-Verification after this turn: `gradlew clean assembleDebug` → `BUILD SUCCESSFUL`.
+Verification after this turn: `gradlew clean assembleDebug` â†’ `BUILD SUCCESSFUL`.
+
+## Latest turn: crash + settings fixes, real ADB auth key format, v5 stream framing
+
+Two reported defects: **"Pairing a new device crashes"** and **"setting doesn't
+work"**. Root causes found by reading the code, plus related protocol bugs:
+
+1. **ActivityNotFoundException was the pairing crash.** `AndroidManifest.xml`
+   declared `.DeviceConnectionActivity` and `.MirrorActivity`, but both classes
+   live in `com.example.scrcpyviewer.ui`. Tapping Pair (or Start Mirror) threw
+   before the screen could open. Manifest now uses `.ui.DeviceConnectionActivity`
+   and `.ui.MirrorActivity`.
+2. **Settings were shown but never applied or stored.** The old dialog just
+   dismissed itself; `MirrorActivity` ignored the intent extras. Now the dialog
+   preselects the saved choice, `Save` writes `resolutionPreset` and `fps` to
+   `SharedPreferences`, and `MirrorActivity` passes them to the server as
+   `max_size` / `max_fps` (scrcpy v5 `key=value` options).
+3. **ADB public key was in the wrong format** (critical, would make every new
+   device authorization fail forever). adbd decodes `AUTH RSAPUBLICKEY` with
+   `android_pubkey_decode()`: a fixed 524-byte blob (`modulus_size_words`,
+   `n0inv`, little-endian modulus, `rr = R^2 mod n`, exponent) followed by a
+   comment. The OpenSSH `ssh-rsa AAAA...` form sent earlier is rejected with
+   "Invalid base64 key". Added `adb/AdbKeyEncoder.kt` and a JVM unit test
+   (`AdbKeyEncoderTest`, 3 tests) that checks the layout, `n0inv * n â‰¡ -1
+   (mod 2^32)`, and `rr = 2^4096 mod n` for random 2048-bit keys.
+4. **Signature hash was SHA-256; adbd verifies SHA-1**
+   (`RSA_verify(NID_sha1, ...)`). `sendSignature()` now uses `SHA1withRSA`.
+5. **Authorization retry flow.** adbd sends `AUTH TOKEN` again when it does not
+   know our key; it never asks for the public key with `arg0=3`. The client now
+   signs the first token and, if a second token arrives, sends the public key
+   (which makes Android show the "Allow USB debugging?" prompt). This is the
+   actual `adb` host behaviour.
+6. **ADB stream framing.** Added `adb/AdbStream.kt` and rewrote
+   `AdbConnection.openStream/shell/startShellProcess/pushFile`:
+   - one OPEN/OKAY stream per connection, with messages filtered by local id
+     (a leftover CLSE from a closed stream no longer aborts the next OPEN);
+   - proper `WRTE`/`OKAY`/`CLSE` handling with per-stream local/remote ids;
+   - sync push uses the real v1 format: `SEND` + length + `"<path>,<mode>"`,
+     `DATA` chunks, `DONE`(mtime), then the final `OKAY`; the mode is **decimal**
+     (`%d`, as adb's own client sends), not octal;
+   - bounded timeouts while opening a service / reading the sync status.
+7. **scrcpy-server v5 launch and transport.** `startServer` now emits v5
+   `key=value` options (`video=true`, `audio=false`, `control=true`,
+   `tunnel_forward=true`, `max_fps=`, `max_size=`, `video_bit_rate=`, `cleanup=`).
+   v5 does not open TCP ports: it listens on the abstract socket `scrcpy`, so
+   the client opens it through `localabstract:scrcpy` on two separate ADB
+   connections (video first, then control). `ScrcpyServerManager.openServerSocket`
+   retries until the server is listening.
+8. **ScrcpyClient decoding.** `running` is now set by `startDecoding()`; the
+   reader consumes the v5 header (1 dummy byte, 64-byte device name, 4-byte
+   codec id), parses 12-byte frame headers (`pts|flags` big-endian, bit 63 =
+   session metadata with width/height, bit 62 = codec config, bit 61 = key
+   frame, then a 4-byte size) and feeds `MediaCodec`. Control messages use the
+   v5 1-byte type, matching `ControlMessageReader`/`Controller`:
+   touch = type/action/pointerId(8)/x/y/screen w,h/pressure/actionButton/buttons
+   (32 bytes).
+9. **Main-thread network I/O removed.** Connect and subnet scan now run on
+   `Dispatchers.IO`; the scan probes in parallel (32 at a time, 700 ms) instead
+   of up to 254 sequential 1.5 s connections. Paired devices are persisted and
+   re-listed.
+10. **Pairing with a code is still not implemented.** Since no external `adb`
+    exists on the phone, the old "Pair" button could only fail. It now validates
+    the fields and explains the limitation honestly instead of pretending to
+    pair: Android 11+ pairing needs TLS + SPAKE2 with the code as the shared
+    secret and no JSSE/Conscrypt API exposes the required TLS exporter, so it
+    cannot be done from Kotlin without a native BoringSSL port.
+
+Verification after this turn: `gradlew clean assembleDebug testDebugUnitTest` â†’
+`BUILD SUCCESSFUL`, `AdbKeyEncoderTest` 3/3 pass. Still **not runtime-verified**:
+there is no Android device or adbd in this environment, so mirroring, pairing
+and the network scan have not been executed against a phone.
+
+### What actually works on the user's Note10 Lite (Android 11+)
+
+Wireless debugging on Android 11+ requires the phone to be **paired first**: the
+random "connect" port only accepts keys that completed pairing. This app cannot
+pair with a code, so a fresh phone cannot be reached standalone. A device that
+is already authorized (paired earlier from a PC, or `adb tcpip 5555` run once)
+works by entering its IP and the ADB connect port on the main screen.
+
+
+## Latest turn: Option A (bundled adb binary) - partial/incomplete
+
+Per user choice (Option A), AdbCommandManager was reworked to extract/run a bundled ADB binary from pp/src/main/assets/adb/<abi>/adb (or fall back to system db). DeviceConnectionActivity was rewritten to run db pair <ip:port> <code> via that manager on a background coroutine and report success/failure (no fake "paired" success).
+
+**What is verified:** ssembleDebug and 	estDebugUnitTest both pass after restoring/rebuilding the accidentally-truncated MainActivity.kt and fixing DeviceConnectionActivity.kt coroutine/import issues (BUILD SUCCESSFUL). AdbKeyEncoderTest 3/3 still passes.
+
+**Not working / not verified:**
+- **No real adb binaries are bundled.** pp/src/main/assets/adb/arm64-v8a/ and rmeabi-v7a/ contain only .gitkeep. The app cannot perform wireless pairing until a real Android db binary is placed at ssets/adb/arm64-v8a/adb (and/or rmeabi-v7a/adb) and marked executable by extraction.
+- **Runtime not verified.** No Android device/emulator/adbd was available here; pairing, connect, push, and mirroring were not executed on a phone.
+- **Android 11+ pairing remains protocol-complex.** Using a bundled db delegates TLS+SPAKE2 to adb's own implementation, but this only works if the bundled binary is the correct Android build and can run on the target device.
+- ScrcpyApplication initializes AdbCommandManager at startup (best-effort); failure is logged and does not block the app, but pairing/connect-via-binary features depend on a real binary.
+
+## Latest turn: bundled genuine Android-arch ADB binaries (AArch64 + ARM)
+
+Per user request to add the missing standalone-app binaries, then to install
+everything needed for this, genuine Android-architecture `adb` binaries were
+obtained and installed into the required asset paths:
+
+- Source: Termux official package repository
+  (`https://packages.termux.dev/apt/termux-main/pool/main/a/android-tools/`),
+  package `android-tools_37.0.0p1-3` (which ships the `adb` client plus related
+  Android tools), from the binary packages
+  `android-tools_37.0.0p1-3_aarch64.deb` and
+  `android-tools_37.0.0p1-3_arm.deb`.
+- Installed into:
+  - `app/src/main/assets/adb/arm64-v8a/adb` (AArch64)
+  - `app/src/main/assets/adb/armeabi-v7a/adb` (armeabi-v7a)
+
+After extraction, both payloads were verified by ELF header inspection:
+
+- arm64-v8a: ELF64, little-endian, `e_machine` = 0xB7 (AArch64)
+- armeabi-v7a: ELF32, little-endian, `e_machine` = 0x28 (EM_ARM)
+
+The final `assembleDebug` build succeeded after adding these binaries, and the
+APK was rebuilt with them.
+
+The final `assembleDebug` build succeeded after adding these binaries, and the
+APK was rebuilt with them.
+
+**Honest caveat:** the earlier payload was a Windows PE executable (starts with
+the `MZ` header), which is not executable on Android; it has been replaced with the
+genuine Android-architecture binaries installed above. Runtime behavior on a real
+device has not been verified in this environment (no Android device/emulator/adbd),
+so real-device pairing/connect use remains to be validated.
+
+## Honest scope
+
+- **Verified:** `assembleDebug` and `testDebugUnitTest` pass; bundled
+  scrcpy-server and genuine Android-arch adb binaries are present in the source
+  tree; ELF headers of the bundled adb payloads were inspected
+  (ELF64/AArch64 + ELF32/EM_ARM); APK was rebuilt after adding the adb binaries.
+- **Not verified:** runtime behavior on a real device; whether the bundled adb
+  payloads are executable on Android; scrcpy v5 protocol/args; control messages; sync
+  push; raw ADB auth/pairing/push/forward; release signing.
