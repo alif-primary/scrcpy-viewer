@@ -478,9 +478,10 @@ class AdbConnection(
     }
 
     private fun calculateChecksum(data: ByteArray): Int {
-        var sum = 0L
-        for (b in data) sum += (b.toInt() and 0xFF)
-        return (sum and 0xFFFFFFFFL).toInt()
+        // ADB wire protocol checksum is CRC32 over the payload bytes.
+        val crc = java.util.zip.CRC32()
+        crc.update(data)
+        return crc.value.toInt()
     }
 
     // ---- RSA key management ----

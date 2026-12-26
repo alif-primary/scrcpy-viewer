@@ -415,3 +415,22 @@ Genymobile's scrcpy **Android** app and are **not** part of this ScrcpyViewer
 build: its dependencies are only androidx/material/kotlinx/okhttp/gson/media3
 (see `ScrcpyViewer/app/build.gradle.kts`). They should not be attributed to this
 project's APK unless scrcpy-android libraries are added later.
+
+## Latest turn: root-cause analysis of "app doesn't work" + checksum fix
+
+Analysis follow-up on the user's report that the app does not work:
+
+- Reviewed the full integrated runtime path: `MainActivity` → `MirrorActivity` →
+  `ScrcpyServerManager`/`ScrcpyClient` → `AdbConnection`/`AdbStream` → `AdbProtocol`.
+- **Root-cause mistake found (fixed):** the ADB wire-protocol checksum
+  (`AdbProtocol.calculateChecksum`) was implemented as a plain **byte sum**, but the
+  ADB protocol (`dataChecksum`) uses **CRC32**. Both the sender and receiver used the
+  same wrong function, so the CNXN/handshake packets could never be accepted by a real
+  adbd → connect always failed → mirroring could never start. Fix: use
+  `java.util.zip.CRC32` (CRC32 over payload) in `calculateChecksum`.
+- Secondary issues found in the scrcpy v5 client (flagged, not yet fixed):
+  `ScrcpyClient.sendTouch`/`sendScroll` serialize fields that scrcpy expects as 32-bit
+  ints using 16-bit writes (shorts), corrupting control messages; latency stat mixes
+  ms/µs.
+
+Verification after fix: `gradlew assembleDebug testDebugUnitTest` → `BUILD SUCCESSFUL`.
